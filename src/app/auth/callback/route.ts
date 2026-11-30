@@ -19,10 +19,17 @@ function safeNextPath(raw: string | null): string {
   return raw;
 }
 
+/** Redirección que nunca se guarda en caché (ni en el navegador ni en la CDN). */
+function noStoreRedirect(target: URL): NextResponse {
+  const response = NextResponse.redirect(target);
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
+}
+
 function redirectWithError(origin: string, message: string): NextResponse {
   const target = new URL("/", origin);
   target.searchParams.set("auth_error", message);
-  return NextResponse.redirect(target);
+  return noStoreRedirect(target);
 }
 
 /**
@@ -71,10 +78,10 @@ export async function GET(request: NextRequest) {
   const env = getSupabaseEnv();
   if (!env || !code) {
     // Sin claves o sin código: se vuelve al lienzo en modo local, sin pantallas de error.
-    return NextResponse.redirect(new URL(nextPath, origin));
+    return noStoreRedirect(new URL(nextPath, origin));
   }
 
-  const response = NextResponse.redirect(new URL(nextPath, origin));
+  const response = noStoreRedirect(new URL(nextPath, origin));
 
   const supabase = createServerClient(env.url, env.anonKey, {
     cookies: {
@@ -94,7 +101,26 @@ export async function GET(request: NextRequest) {
 
   const { error } = await supabase.auth.exchangeCodeForSession(code);
   if (error) {
-    return redirectWithError(origin, "No se pudo completar el inicio de sesión.");
+    // TEMP-AUTH-DEBUG (quitar después del pitch): solo el tipo de error, si
+    // llegó la cookie del verificador PKCE y el dominio. Nunca tokens, correos
+    // ni el código.
+    console.warn("[TEMP-AUTH-DEBUG] exchangeCodeForSession falló", {
+      errorName: error.name,
+      errorCode: (error as { code?: string }).code ?? null,
+      errorStatus: (error as { status?: number }).status ?? null,
+      hasVerifierCookie: request.cookies
+        .getAll()
+        .some((c) => c.name.endsWith("-code-verifier")),
+      host: request.nextUrl.host,
+    });
+
+    // El código es de un solo uso: si el callback se abrió dos veces (doble
+    // toque, reintento del navegador), la primera vez ya dejó la sesión en
+    // cookies. Si es válida, se entra normalmente en vez de mostrar un error.
+    const { data: existing } = await supabase.auth.getUser();
+    if (existing.user) return response;
+
+    return redirectWithError(origin, "No se pudo completar el inicio de sesión. Inténtalo de nuevo.");
   }
 
   return response;

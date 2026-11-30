@@ -585,7 +585,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     const url = new URL(window.location.href);
     const authError = url.searchParams.get("auth_error");
     if (authError) {
-      cloud().setStatus(cloud().status, `Inicio de sesión cancelado: ${authError}`);
+      cloud().setStatus(cloud().status, `No se pudo iniciar sesión: ${authError}`);
       url.searchParams.delete("auth_error");
       window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     }
@@ -1508,6 +1508,18 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
   document.addEventListener("visibilitychange", handleVisibility);
   window.addEventListener("pagehide", handleVisibility);
 
+  // Volver con «atrás» desde Google restaura la página congelada desde la
+  // caché del navegador (bfcache): seguiría en «Conectando…» con los botones
+  // desactivados. Se vuelve a leer la sesión para salir de ese estado.
+  const handlePageShow = (event: PageTransitionEvent) => {
+    if (!event.persisted || disposed) return;
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => handleUser(data.session?.user ?? null))
+      .catch(() => handleUser(null));
+  };
+  window.addEventListener("pageshow", handlePageShow);
+
   return {
     flush: async () => {
       if (ready) await syncNow();
@@ -1577,6 +1589,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       unsubscribeStore();
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("pagehide", handleVisibility);
+      window.removeEventListener("pageshow", handlePageShow);
     },
   };
 }

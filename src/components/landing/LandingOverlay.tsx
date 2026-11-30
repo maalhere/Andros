@@ -26,6 +26,7 @@ import { useLandingStore } from "@/store/useLandingStore";
 import { useMarketStore } from "@/store/useMarketStore";
 import { FREE_PLAN, PRO_PLAN } from "@/lib/plans";
 import { startProCheckout } from "@/lib/billing/subscriptionClient";
+import { isInAppBrowser } from "@/lib/auth/inAppBrowser";
 import { CATALOG_CATEGORIES, TEMPLATE_CATALOG, findCatalogTemplate } from "@/lib/forms/templateCatalog";
 import { LandingFooter } from "./LandingFooter";
 import { PlanningTable } from "./PlanningTable";
@@ -344,6 +345,9 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
 
   const cloudDisabled = cloudStatus === "disabled";
   const checkingSession = cloudStatus === "connecting" && !user;
+  // La portada solo se monta en el cliente (page.tsx espera a `isMounted`),
+  // así que leer el User-Agent aquí no rompe la hidratación.
+  const [inAppBrowser] = useState(() => typeof navigator !== "undefined" && isInAppBrowser(navigator.userAgent));
 
   const [scope, animate] = useAnimate<HTMLDivElement>();
   const wordmarkRef = useRef<HTMLSpanElement>(null);
@@ -610,6 +614,12 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                   </p>
                 )}
 
+                {inAppBrowser && !user && !cloudDisabled && (
+                  <p role="status" className="max-w-sm text-xs leading-relaxed text-andros-warning">
+                    Estás en el navegador interno de otra app y aquí no se puede iniciar sesión. Abre este
+                    enlace en el navegador de tu teléfono (menú ⋯ → «Abrir en el navegador»).
+                  </p>
+                )}
                 {cloudError && !user && (
                   <p role="alert" className="max-w-sm text-xs leading-relaxed text-andros-danger">
                     {cloudError}
