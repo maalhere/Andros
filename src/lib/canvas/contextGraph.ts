@@ -21,6 +21,7 @@ import { serializeBudget } from "@/lib/budget/budgetSheet";
 import { serializeCalendar } from "@/lib/calendar/calendarCard";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
+import { isRestrictedCard, withoutRestricted } from "@/lib/access/cardAccess";
 
 /**
  * Límite de texto por nodo y total, para no saturar el contexto del modelo ni
@@ -88,7 +89,10 @@ export function serializeAiChat(node: AiChatEngineeringNode, maxMessages = 4): s
  * `graph` (opcional) permite a las Fichas de Fórmula leer los datos de sus
  * fichas conectadas y exponer el resultado YA calculado.
  */
-export function serializeNodeForContext(node: EngineeringNodeData, graph?: FormulaGraph): string {
+export function serializeNodeForContext(node: EngineeringNodeData, fullGraph?: FormulaGraph): string {
+  // Una ficha restringida nunca se serializa, ni sus datos a través de una fórmula.
+  if (isRestrictedCard(node)) return "";
+  const graph = fullGraph && withoutRestricted(fullGraph.nodes, fullGraph.connections);
   const lines: string[] = [];
   if (node.summary) lines.push(`Notas: ${node.summary}`);
 
@@ -247,10 +251,12 @@ export function hashString(text: string): string {
  * una sola vez y el propio destino se marca como visitado desde el inicio.
  */
 export function collectUpstreamContext(
-  nodes: EngineeringNodeData[],
-  connections: NodeConnection[],
+  allNodes: EngineeringNodeData[],
+  allConnections: NodeConnection[],
   targetId: string
 ): UpstreamContext {
+  // Las fichas restringidas no existen para la IA (ni como paso intermedio).
+  const { nodes, connections } = withoutRestricted(allNodes, allConnections, targetId);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const incoming = new Map<string, NodeConnection[]>();
   for (const c of connections) {

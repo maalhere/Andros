@@ -20,7 +20,9 @@ import {
   X,
 } from "lucide-react";
 import { FORM_FIELDS_MAX_HEIGHT } from "@/store/useWorkspaceStore";
-import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
+import { useCollabStore } from "@/store/useCollabStore";
+import { useCardPermissions } from "@/lib/access/useCardPermissions";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 import { useFormsLibraryStore } from "@/store/useFormsLibraryStore";
 import { toast } from "@/store/useToastStore";
 import { commitWithImpact, snapshotOf } from "@/lib/canvas/impactClient";
@@ -440,10 +442,11 @@ const PhotoStrip: React.FC<{
 // Fila de un campo (modo llenar)
 // ----------------------------------------------------------------------------
 
-const FieldRow: React.FC<{ node: FormSheetEngineeringNode; field: FormField; disabled: boolean }> = ({
+const FieldRow: React.FC<{ node: FormSheetEngineeringNode; field: FormField; disabled: boolean; fillOnly: boolean }> = ({
   node,
   field,
   disabled,
+  fillOnly,
 }) => {
   const inputId = `form-${node.id}-${field.id}`;
   const [refOpen, setRefOpen] = useState(false);
@@ -513,7 +516,7 @@ const FieldRow: React.FC<{ node: FormSheetEngineeringNode; field: FormField; dis
             target={{ fieldId: field.id }}
             label={field.label}
             max={FORM_MAX_PHOTOS_PER_FIELD}
-            disabled={disabled}
+            disabled={disabled || fillOnly}
           />
         );
       default:
@@ -536,7 +539,7 @@ const FieldRow: React.FC<{ node: FormSheetEngineeringNode; field: FormField; dis
           <span className="shrink-0 flex items-center gap-1 text-[10px] text-andros-warning">
             <TriangleAlert className="w-3 h-3" aria-hidden="true" />
             Revisar
-            {!disabled && (
+            {!disabled && !fillOnly && (
               <button
                 type="button"
                 onClick={() => updateFormField(node.id, field.id, { needsReview: undefined })}
@@ -677,7 +680,7 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
   variant,
 }) => {
   const data = node.formSheetData;
-  const readOnly = useCanvasReadOnly();
+  const { readOnly, canFill } = useCardPermissions(node);
   const [structure, setStructure] = useState(false);
   const presence = usePresenceHandlers(node.id);
 
@@ -706,7 +709,7 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
   if (data.resolution) {
     return (
       <div className="py-3" {...presence}>
-        <ResolutionPanel nodeId={node.id} meta={data.resolution} />
+        <ResolutionPanel nodeId={node.id} meta={data.resolution} locked={readOnly} />
       </div>
     );
   }
@@ -757,7 +760,7 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
           className="overflow-y-auto pr-1 -mr-1"
           style={variant === "canvas" ? { maxHeight: FORM_FIELDS_MAX_HEIGHT } : undefined}
         >
-          {structure ? (
+          {structure && !readOnly ? (
             <ul className="space-y-2">
               {data.fields.map((field, index) => (
                 <StructureRow
@@ -772,11 +775,17 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
           ) : (
             <ul className="space-y-2.5">
               {data.fields.map((field) => (
-                <FieldRow key={field.id} node={node} field={field} disabled={readOnly} />
+                <FieldRow key={field.id} node={node} field={field} disabled={!canFill} fillOnly={readOnly} />
               ))}
             </ul>
           )}
         </div>
+      )}
+
+      {canFill && readOnly && (
+        <p className="text-[11px] text-andros-muted">
+          Puedes llenar los campos. La estructura y las fotos solo las cambia quien edita la ficha.
+        </p>
       )}
 
       {structure && !readOnly && data.fields.length < FORM_MAX_FIELDS && (
@@ -819,7 +828,7 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
       {!readOnly && !structure && data.fields.length > 0 && (
         <div data-no-drag className="flex flex-wrap gap-1.5">
           <NodeFillButton node={node} />
-          {data.fields.some((f) => f.type !== "photo" && !isFieldFilled(f)) && (
+          {!isRestrictedCard(node) && data.fields.some((f) => f.type !== "photo" && !isFieldFilled(f)) && (
             <button
               type="button"
               onClick={() => useFormsLibraryStore.getState().openAutofillForSheets([node.id])}

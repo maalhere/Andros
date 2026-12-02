@@ -38,9 +38,20 @@ import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { useLandingStore } from "@/store/useLandingStore";
 import { useToastStore } from "@/store/useToastStore";
 import { useCollabStore } from "@/store/useCollabStore";
-import { isApplyingRemoteCollab } from "@/lib/collab/remoteFlag";
+import { isApplyingRemoteCollab, runAsRemoteCollab } from "@/lib/collab/remoteFlag";
 import { canEditCanvas, normalizeMemberRole, type MemberRole } from "@/lib/access/permissions";
 import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
+import {
+  canEditCard,
+  canFillCard,
+  cardAccessFrom,
+  fillValues,
+  hasRules,
+  sameAccess,
+  type FillValues,
+} from "@/lib/access/cardAccess";
+import { isMissingCardAccess, readOwnGrants } from "@/lib/access/cardAccessRepository";
+import { emitCardsSaved } from "@/lib/collab/cardSignals";
 import { sanitizeCanvasStrokes } from "@/lib/canvas/inkGeometry";
 import { getDesktopBridge, type AndrosDesktopBridge } from "@/lib/printer/printerClient";
 import {
@@ -51,6 +62,8 @@ import {
 import type {
   AiChatPayload,
   CalcLatexPayload,
+  CardAccess,
+  CardGrantLevel,
   CodeLabPayload,
   EngineeringNodeBase,
   EngineeringNodeData,
@@ -94,6 +107,9 @@ export interface NodeRow {
   payload: unknown;
   updated_label: string | null;
   sort_order: number;
+  /** Permisos de la ficha (§24). Solo se escriben al recrear una ficha restringida. */
+  visibility?: string;
+  access_mode?: string;
 }
 
 interface ConnectionRow {
@@ -109,6 +125,8 @@ interface ConnectionRow {
 
 const NODE_COLUMNS =
   "id, type, title, code_tag, summary, action_label, metrics, position_x, position_y, payload, updated_label, sort_order";
+/** Con los permisos por ficha (§24); sin ellos la base aún no está al día. */
+const NODE_COLUMNS_WITH_ACCESS = `${NODE_COLUMNS}, visibility, access_mode`;
 const CONNECTION_COLUMNS = "id, from_node_id, to_node_id, from_port, to_port, label";
 
 const PORTS: readonly PortPosition[] = ["top", "right", "bottom", "left"];
@@ -217,8 +235,8 @@ export function nodeToRow(
   };
 }
 
-/** Fila → ficha, validando el contenido por tipo. */
-export function rowToNode(row: NodeRow): EngineeringNodeData | null {
+/** Fila → ficha, validando el contenido por tipo. `grant`: tu excepción en esa ficha. */
+export function rowToNode(row: NodeRow, grant: CardGrantLevel | null = null): EngineeringNodeData | null {
   const payload =
     row.payload && typeof row.payload === "object" ? (row.payload as object) : {};
 
@@ -232,6 +250,8 @@ export function rowToNode(row: NodeRow): EngineeringNodeData | null {
     position: { x: Number(row.position_x) || 0, y: Number(row.position_y) || 0 },
     updatedAt: row.updated_label ?? "",
   };
+  const access = cardAccessFrom(row.visibility, row.access_mode, grant);
+  if (access) base.access = access;
 
   switch (row.type) {
     case "file-node":
@@ -397,11 +417,38 @@ export function parseImportedConnection(raw: unknown): NodeConnection | null {
   });
 }
 
-/** Orden estable: el nodo más nuevo (primero del arreglo) tiene el número más alto. */
-function buildNodeRows(nodes: EngineeringNodeData[], workspaceId: string, ownerId: string) {
-  return nodes.map((node, index) =>
-    nodeToRow(node, nodes.length - 1 - index, workspaceId, ownerId)
-  );
+/**
+ * Orden estable: la ficha más nueva (primera del arreglo) tiene el número más
+ * alto. Conserva los números ya guardados mientras respeten el orden: quien no
+ * ve una ficha restringida no puede reescribir el orden de todas las demás.
+ */
+export function assignSortOrders(ids: readonly string[], known: ReadonlyMap<string, number>): Map<string, number> {
+  const orders = new Map<string, number>();
+  let previous: number | null = null;
+  for (let i = ids.length - 1; i >= 0; i -= 1) {
+    const saved = known.get(ids[i]);
+    let order: number;
+    if (previous !== null) {
+      order = saved !== undefined && saved > previous ? saved : previous + 1;
+    } else if (saved !== undefined) {
+      order = saved;
+    } else {
+      const newer = ids.slice(0, i).reverse().find((id) => known.has(id));
+      order = newer === undefined ? 0 : (known.get(newer) as number) - 1;
+    }
+    orders.set(ids[i], order);
+    previous = order;
+  }
+  return orders;
+}
+
+function buildNodeRows(
+  nodes: EngineeringNodeData[],
+  workspaceId: string,
+  ownerId: string,
+  orders: ReadonlyMap<string, number>
+) {
+  return nodes.map((node) => nodeToRow(node, orders.get(node.id) ?? 0, workspaceId, ownerId));
 }
 
 function storagePathsOf(nodes: EngineeringNodeData[]): Set<string> {
@@ -461,6 +508,10 @@ interface CloudEngine {
   /** Fin de la visita: vuelve a cargar tu propio espacio y reanuda el guardado. */
   resumeAfterCollabGuest: () => Promise<void>;
   stop: () => void;
+  /** Vuelve a leer estas fichas con tu RLS (cambiaron o cambió su permiso). */
+  refreshCards: (ids: readonly string[]) => Promise<void>;
+  /** Vuelve a leer los permisos de todas las fichas. */
+  refreshCardAccess: () => Promise<void>;
   /** Vuelve a intentar la subida fallida del archivo de un nodo. */
   retryUpload: (nodeId: string) => void;
   /** Guarda el espacio actual y abre otro (o uno nuevo con `seed`). */
@@ -524,6 +575,12 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
   let collabGuest = false;
 
   let nodeSnapshot = new Map<string, string>();
+  /** `sort_order` guardado de cada ficha. */
+  let sortOrders = new Map<string, number>();
+  /** Permisos de cada ficha vista en esta sesión (también las ya quitadas). */
+  let accessById = new Map<string, CardAccess>();
+  /** Ya se releyeron los permisos tras un rechazo: evita reintentar sin fin. */
+  let accessRetried = false;
   let connectionSnapshot = new Map<string, string>();
   /** JSON de los trazos de tinta ya guardados (null = aún no se guardaron). */
   let strokesSnapshot: string | null = null;
@@ -563,11 +620,11 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     if (state.nodes !== prev.nodes) {
       const before = new Map(prev.nodes.map((n) => [n.id, n]));
       const touched: EngineeringNodeData[] = [];
-      const total = state.nodes.length;
-      state.nodes.forEach((node, index) => {
+      sortOrders = assignSortOrders(state.nodes.map((n) => n.id), sortOrders);
+      state.nodes.forEach((node) => {
         const old = before.get(node.id);
         if (old !== node) {
-          nodeSnapshot.set(node.id, JSON.stringify(nodeToRow(node, total - 1 - index, ws, uid)));
+          nodeSnapshot.set(node.id, JSON.stringify(nodeToRow(node, sortOrders.get(node.id) ?? 0, ws, uid)));
           if (old) touched.push(old);
         }
         before.delete(node.id);
@@ -615,6 +672,9 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     workspaceId = null;
     rowOwnerId = null;
     nodeSnapshot = new Map();
+    sortOrders = new Map();
+    accessById = new Map();
+    accessRetried = false;
     connectionSnapshot = new Map();
     strokesSnapshot = null;
     syncedStoragePaths = new Set();
@@ -644,7 +704,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     const { nodes, connections, canvasStrokes } = useWorkspaceStore.getState();
     const nextStrokesSnapshot = JSON.stringify(canvasStrokes);
     const strokesChanged = nextStrokesSnapshot !== strokesSnapshot;
-    const nodeRows = buildNodeRows(nodes, ws, uid);
+    sortOrders = assignSortOrders(nodes.map((n) => n.id), sortOrders);
+    const nodeRows = buildNodeRows(nodes, ws, uid, sortOrders);
     const connectionRows = connections.map((c) => connectionToRow(c, ws, uid));
 
     const nextNodeSnapshot = new Map(nodeRows.map((r) => [r.id, JSON.stringify(r)]));
@@ -652,19 +713,50 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       connectionRows.map((r) => [r.id, JSON.stringify(r)])
     );
 
-    const changedNodes = nodeRows.filter(
-      (r) => nodeSnapshot.get(r.id) !== nextNodeSnapshot.get(r.id)
-    );
+    // Permisos por ficha (§24): una sola fila no editable haría fallar TODO el
+    // lote, así que se separa lo que puedes editar, lo que solo puedes llenar y
+    // lo que no puedes tocar (ni siquiera se intenta).
+    const role = currentWorkspaceRole();
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const changedNodes: NodeRow[] = [];
+    const recreated: NodeRow[] = [];
+    const filled: { row: NodeRow; values: FillValues }[] = [];
+    for (const row of nodeRows) {
+      const saved = nodeSnapshot.get(row.id);
+      const node = nodeById.get(row.id);
+      if (!node || saved === nextNodeSnapshot.get(row.id)) continue;
+      if (saved === undefined && hasRules(node.access)) {
+        // «Deshacer» un borrado: vuelve con sus permisos, nunca abierta a todos.
+        if (role === "owner") {
+          recreated.push({ ...row, visibility: node.access.visibility, access_mode: node.access.mode });
+        }
+      } else if (canEditCard(node, role)) {
+        changedNodes.push(row);
+      } else if (saved !== undefined && canFillCard(node, role)) {
+        const values = fillValues(row.type, (JSON.parse(saved) as NodeRow).payload, row.payload);
+        if (Object.keys(values).length > 0) filled.push({ row, values });
+      }
+    }
     const changedConnections = connectionRows.filter(
       (r) => connectionSnapshot.get(r.id) !== nextConnectionSnapshot.get(r.id)
     );
-    const removedNodeIds = [...nodeSnapshot.keys()].filter((id) => !nextNodeSnapshot.has(id));
+    const missingIds = [...nodeSnapshot.keys()].filter((id) => !nextNodeSnapshot.has(id));
+    // Una ficha con permisos propios solo la borra el dueño: si desapareció de
+    // la pantalla de otra persona, se vuelve a leer en vez de borrarla.
+    const notMine = missingIds.filter((id) => role !== "owner" && hasRules(accessById.get(id)));
+    const removedNodeIds = missingIds.filter((id) => !notMine.includes(id));
+    if (notMine.length > 0) {
+      for (const id of notMine) nodeSnapshot.delete(id);
+      refreshCloudCards(notMine);
+    }
     const removedConnectionIds = [...connectionSnapshot.keys()].filter(
       (id) => !nextConnectionSnapshot.has(id)
     );
 
     const nothingChanged =
       changedNodes.length === 0 &&
+      recreated.length === 0 &&
+      filled.length === 0 &&
       changedConnections.length === 0 &&
       removedNodeIds.length === 0 &&
       removedConnectionIds.length === 0 &&
@@ -699,6 +791,18 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
           throw error;
         }
       }
+      if (recreated.length > 0) {
+        const { error } = await supabase
+          .from("workspace_nodes")
+          .upsert(recreated, { onConflict: "workspace_id,id" });
+        if (error) throw error;
+      }
+      const rejectedFills: string[] = [];
+      for (const { row, values } of filled) {
+        const { data, error } = await supabase.rpc("fill_card_values", { ws, node: row.id, vals: values });
+        if (error) throw error;
+        if (((data as { rejected?: unknown[] } | null)?.rejected ?? []).length > 0) rejectedFills.push(row.id);
+      }
       if (removedConnectionIds.length > 0) {
         const { error } = await supabase
           .from("workspace_connections")
@@ -725,12 +829,36 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       if (ep !== epoch) return;
       // (Sprint 17B) Se actualiza fila a fila: lo que la sala anotó como
       // «ya guardado por su autor» mientras esto viajaba no se pisa.
-      for (const row of changedNodes) nodeSnapshot.set(row.id, nextNodeSnapshot.get(row.id) ?? "");
+      accessRetried = false;
+      for (const row of [...changedNodes, ...recreated, ...filled.map((f) => f.row)]) {
+        nodeSnapshot.set(row.id, nextNodeSnapshot.get(row.id) ?? "");
+      }
       for (const id of removedNodeIds) nodeSnapshot.delete(id);
       for (const row of changedConnections) {
         connectionSnapshot.set(row.id, nextConnectionSnapshot.get(row.id) ?? "");
       }
+      const oldEdges = new Map(removedConnectionIds.map((id) => [id, connectionSnapshot.get(id)]));
       for (const id of removedConnectionIds) connectionSnapshot.delete(id);
+
+      // Ya en la nube: la sala avisa con el id de las fichas con permisos (y de
+      // las que comparten cable con una restringida) para que se relean.
+      const guarded = (id: string) => hasRules(nodeById.get(id)?.access ?? accessById.get(id));
+      const restricted = (id: string) =>
+        (nodeById.get(id)?.access ?? accessById.get(id))?.visibility === "restricted";
+      const edgeEnds = [
+        ...changedConnections.map((c) => [c.from_node_id, c.to_node_id]),
+        ...[...oldEdges.values()].flatMap((json) => {
+          const edge = json ? (JSON.parse(json) as ConnectionRow) : null;
+          return edge ? [[edge.from_node_id, edge.to_node_id]] : [];
+        }),
+      ].flatMap((ends) => (ends.some(restricted) ? ends : []));
+      emitCardsSaved([
+        ...[...changedNodes, ...recreated, ...filled.map((f) => f.row)].map((r) => r.id).filter(guarded),
+        ...removedNodeIds.filter(guarded),
+        ...edgeEnds,
+      ]);
+      // Lo que la base no aceptó (un campo que cambió de tipo) vuelve a su valor real.
+      if (rejectedFills.length > 0) refreshCloudCards(rejectedFills);
 
       // Borra del bucket los archivos PROPIOS que ya no usa ningún nodo. Una
       // ruta solo deja de vigilarse cuando Storage confirma el borrado (si
@@ -769,6 +897,14 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       cloud().setStatus("saved", null);
     } catch (error) {
       if (ep !== epoch) return;
+      // Permiso rechazado: el dueño cambió permisos hace un momento. Se releen
+      // una vez y se reintenta sin las fichas que ya no puedes editar.
+      if ((error as { code?: string } | null)?.code === "42501" && !accessRetried) {
+        accessRetried = true;
+        await refreshCardAccess();
+        if (ep === epoch) scheduleSync();
+        return;
+      }
       cloud().setStatus("error", `No se pudo guardar en la nube: ${describeError(error)}`);
     }
   };
@@ -929,7 +1065,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
   const queueUploads = () => {
     if (!ready || disposed || collabGuest || !canEditCanvas(currentWorkspaceRole())) return;
     for (const node of useWorkspaceStore.getState().nodes) {
-      if (node.type !== "file-node") continue;
+      if (node.type !== "file-node" || !canEditCard(node, currentWorkspaceRole())) continue;
       const file = node.fileData;
       const { storagePath } = file;
       if (storagePath && storagePath.split("/")[1] !== workspaceId) {
@@ -957,6 +1093,160 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       const queuedEpoch = epoch;
       uploadChain = uploadChain.then(() => uploadFile(node.id, file, key, queuedEpoch));
     }
+  };
+
+  // --------------------------------------------------------------------------
+  // Lectura de fichas con sus permisos (§24)
+  // --------------------------------------------------------------------------
+
+  /** Filas de un espacio (o solo `ids`) y tus excepciones por ficha. */
+  const readNodeRows = async (
+    ws: string,
+    ids?: readonly string[]
+  ): Promise<{ rows: NodeRow[]; grants: Map<string, CardGrantLevel> }> => {
+    const query = (columns: string) => {
+      const base = supabase.from("workspace_nodes").select(columns).eq("workspace_id", ws);
+      return (ids ? base.in("id", [...ids]) : base).order("sort_order", { ascending: false });
+    };
+    const [first, grants] = await Promise.all([
+      query(NODE_COLUMNS_WITH_ACCESS),
+      readOwnGrants(supabase, ws, userId ?? ""),
+    ]);
+    // Base aún sin §24: se carga igual, sin permisos por ficha.
+    const result = first.error && isMissingCardAccess(first.error) ? await query(NODE_COLUMNS) : first;
+    if (result.error) throw result.error;
+    return { rows: (result.data ?? []) as unknown as NodeRow[], grants };
+  };
+
+  /**
+   * Vuelve a leer fichas concretas con tu RLS y las aplica en memoria (lo que
+   * ya no puedes ver desaparece; nunca se borra nada de la nube). Conserva lo
+   * que tengas a medio escribir si todavía puedes editarlo.
+   */
+  const refreshCards = async (requested: readonly string[]): Promise<void> => {
+    const ws = workspaceId;
+    const uid = rowOwnerId ?? userId;
+    const ep = epoch;
+    const ids = [...new Set(requested)].filter((id) => id && id.length <= 120).slice(0, 200);
+    if (!ready || !ws || !uid || disposed || collabGuest || ids.length === 0) return;
+    const edgesOf = (column: "from_node_id" | "to_node_id") =>
+      supabase.from("workspace_connections").select(CONNECTION_COLUMNS).eq("workspace_id", ws).in(column, ids);
+    let fresh: Map<string, EngineeringNodeData>;
+    let edges: Map<string, NodeConnection>;
+    let rows: NodeRow[];
+    try {
+      const [cards, from, to] = await Promise.all([readNodeRows(ws, ids), edgesOf("from_node_id"), edgesOf("to_node_id")]);
+      if (from.error) throw from.error;
+      if (to.error) throw to.error;
+      rows = cards.rows;
+      const nodes = await signFileUrls(
+        rows
+          .map((row) => rowToNode(row, cards.grants.get(row.id) ?? null))
+          .filter((n): n is EngineeringNodeData => n !== null)
+      );
+      fresh = new Map(nodes.map((n) => [n.id, n]));
+      edges = new Map(
+        ([...(from.data ?? []), ...(to.data ?? [])] as unknown as ConnectionRow[])
+          .map(rowToConnection)
+          .filter((c): c is NodeConnection => c !== null)
+          .map((c) => [c.id, c])
+      );
+    } catch {
+      return; // Sin red: se reintenta con el siguiente aviso.
+    }
+    if (ep !== epoch || disposed || collabGuest) return;
+
+    for (const row of rows) sortOrders.set(row.id, Number(row.sort_order) || 0);
+    const role = currentWorkspaceRole();
+    const wanted = new Set(ids);
+    const kept = new Map<string, string>();
+    runAsRemoteCollab(
+      () =>
+        useWorkspaceStore.setState((state) => {
+          const gone = new Set<string>();
+          const nodes = state.nodes.flatMap((local): EngineeringNodeData[] => {
+            if (!wanted.has(local.id)) return [local];
+            const next = fresh.get(local.id);
+            const saved = nodeSnapshot.get(local.id);
+            if (!next) {
+              if (saved === undefined) return [local]; // Nueva, aún sin guardar.
+              gone.add(local.id);
+              return [];
+            }
+            const dirty =
+              saved !== undefined &&
+              saved !== JSON.stringify(nodeToRow(local, (JSON.parse(saved) as NodeRow).sort_order, ws, uid));
+            if (dirty && canFillCard(next, role)) {
+              kept.set(local.id, saved);
+              const merged = { ...local };
+              if (next.access) merged.access = next.access;
+              else delete merged.access;
+              return [merged];
+            }
+            return [next];
+          });
+          const present = new Set(nodes.map((n) => n.id));
+          const added = [...fresh.values()].filter((n) => !present.has(n.id));
+          const allNodes = [...added, ...nodes];
+          const live = new Set(allNodes.map((n) => n.id));
+          const touches = (c: NodeConnection) => wanted.has(c.fromNodeId) || wanted.has(c.toNodeId);
+          const connections = state.connections.filter(
+            (c) =>
+              live.has(c.fromNodeId) &&
+              live.has(c.toNodeId) &&
+              !(touches(c) && connectionSnapshot.has(c.id) && !edges.has(c.id))
+          );
+          const known = new Set(connections.map((c) => c.id));
+          for (const edge of edges.values()) {
+            if (!known.has(edge.id) && live.has(edge.fromNodeId) && live.has(edge.toNodeId)) connections.push(edge);
+          }
+          return {
+            nodes: allNodes,
+            connections,
+            selectedNodeIds: state.selectedNodeIds.filter((id) => !gone.has(id)),
+            selectedConnectionId: connections.some((c) => c.id === state.selectedConnectionId)
+              ? state.selectedConnectionId
+              : null,
+            connectingFrom: state.connectingFrom && gone.has(state.connectingFrom.nodeId) ? null : state.connectingFrom,
+          };
+        }),
+      { persist: false }
+    );
+    // Lo que sigue a medio escribir no cuenta como guardado.
+    for (const [id, saved] of kept) nodeSnapshot.set(id, saved);
+    if (kept.size > 0) scheduleSync();
+  };
+
+  /** Compara los permisos guardados con los de pantalla y relee lo que cambió. */
+  const refreshCardAccess = async (): Promise<void> => {
+    const ws = workspaceId;
+    const ep = epoch;
+    if (!ready || !ws || disposed || collabGuest) return;
+    const [list, grants] = await Promise.all([
+      supabase.from("workspace_nodes").select("id, visibility, access_mode").eq("workspace_id", ws),
+      readOwnGrants(supabase, ws, userId ?? ""),
+    ]);
+    if (list.error || ep !== epoch || disposed || collabGuest) return;
+    const rows = new Map(
+      ((list.data ?? []) as { id: string; visibility: string; access_mode: string }[]).map((r) => [r.id, r])
+    );
+    const local = new Map(useWorkspaceStore.getState().nodes.map((n) => [n.id, n]));
+    const stale: string[] = [];
+    const missing: string[] = [];
+    for (const node of local.values()) {
+      const row = rows.get(node.id);
+      if (!row) {
+        if (nodeSnapshot.has(node.id)) missing.push(node.id);
+      } else if (!sameAccess(node.access, cardAccessFrom(row.visibility, row.access_mode, grants.get(row.id) ?? null))) {
+        stale.push(node.id);
+      }
+    }
+    // Ya no está o ya no puedes verla. Se comprueba otra vez un poco después:
+    // quizá alguien de la sala la acaba de crear y todavía la está guardando.
+    if (missing.length > 0) refreshCloudCards(missing, AUTOSAVE_DELAY_MS.moderate + 3000);
+    // Las que ahora sí puedes ver (te dieron permiso).
+    const revealed = [...rows.values()].filter((r) => r.visibility === "restricted" && !local.has(r.id)).map((r) => r.id);
+    await refreshCards([...stale, ...revealed]);
   };
 
   // --------------------------------------------------------------------------
@@ -1134,16 +1424,11 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       const ownerForRows = sharedSummary?.ownerId ?? uid;
 
       // 2. Nodos, cables y trazos de tinta guardados.
-      const [nodesResult, connectionsResult, strokesResult] = await Promise.all([
-        supabase
-          .from("workspace_nodes")
-          .select(NODE_COLUMNS)
-          .eq("workspace_id", wsId)
-          .order("sort_order", { ascending: false }),
+      const [cards, connectionsResult, strokesResult] = await Promise.all([
+        readNodeRows(wsId),
         supabase.from("workspace_connections").select(CONNECTION_COLUMNS).eq("workspace_id", wsId),
         supabase.from("workspaces").select("canvas_strokes").eq("id", wsId).maybeSingle(),
       ]);
-      if (nodesResult.error) throw nodesResult.error;
       if (connectionsResult.error) throw connectionsResult.error;
       if (ep !== epoch || disposed) return;
 
@@ -1151,7 +1436,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       rowOwnerId = ownerForRows;
       cloud().setWorkspaceId(wsId);
 
-      const nodeRows = (nodesResult.data ?? []) as unknown as NodeRow[];
+      const nodeRows = cards.rows;
+      const nodeFromRow = (row: NodeRow) => rowToNode(row, cards.grants.get(row.id) ?? null);
       const connectionRows = (connectionsResult.data ?? []) as unknown as ConnectionRow[];
       // Si falta la columna `canvas_strokes`, el lienzo carga igual (sin dibujos).
       const strokesAvailable = !strokesResult.error;
@@ -1184,7 +1470,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       }
 
       const loadedNodes = await signFileUrls(
-        nodeRows.map(rowToNode).filter((n): n is EngineeringNodeData => n !== null)
+        nodeRows.map(nodeFromRow).filter((n): n is EngineeringNodeData => n !== null)
       );
       const nodeIds = new Set(loadedNodes.map((n) => n.id));
       const loadedConnections = connectionRows
@@ -1202,6 +1488,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       for (const row of nodeRows) {
         const node = rowToNode(row);
         if (!node) continue;
+        sortOrders.set(row.id, Number(row.sort_order) || 0);
         const normalized = nodeToRow(node, Number(row.sort_order) || 0, wsId, ownerForRows);
         nodeSnapshot.set(row.id, JSON.stringify(normalized));
       }
@@ -1346,12 +1633,12 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
         await syncNow();
       }
       const source = manager().workspaces.find((w) => w.id === id);
-      const [nodesResult, connectionsResult, strokesResult] = await Promise.all([
-        supabase.from("workspace_nodes").select(NODE_COLUMNS).eq("workspace_id", id),
+      const [cards, connectionsResult, strokesResult] = await Promise.all([
+        // Con sus permisos: la copia de una ficha restringida sigue restringida.
+        readNodeRows(id),
         supabase.from("workspace_connections").select(CONNECTION_COLUMNS).eq("workspace_id", id),
         supabase.from("workspaces").select("canvas_strokes").eq("id", id).maybeSingle(),
       ]);
-      if (nodesResult.error) throw nodesResult.error;
       if (connectionsResult.error) throw connectionsResult.error;
 
       const insertRow: Record<string, unknown> = {
@@ -1372,7 +1659,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       const newId = (created as { id: string }).id;
 
       try {
-        const nodeRows = (nodesResult.data ?? []) as unknown as NodeRow[];
+        const nodeRows = cards.rows;
         const newNodes: NodeRow[] = [];
         for (const row of nodeRows) {
           const copy: NodeRow = { ...row, workspace_id: newId, owner_id: uid };
@@ -1513,6 +1800,12 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     }
     // (Sprint 17B) Cambio recibido de la sala: su autor ya lo guardó con su propia
     // sesión. Solo se anota como guardado; nunca se reescribe ni se borra por él.
+    if (state.nodes !== prev.nodes) {
+      for (const node of state.nodes) {
+        if (node.access) accessById.set(node.id, node.access);
+        else accessById.delete(node.id);
+      }
+    }
     if (isApplyingRemoteCollab()) {
       absorbRemoteChange(state, prev);
       return;
@@ -1524,6 +1817,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
   // Si el usuario cambia de pestaña o cierra, se guarda sin esperar el debounce.
   const handleVisibility = () => {
     if (document.visibilityState === "hidden" && timer) void syncNow();
+    // Al volver: por si cambiaron permisos mientras la pestaña no escuchaba la sala.
+    if (document.visibilityState === "visible") void refreshCardAccess();
   };
   document.addEventListener("visibilitychange", handleVisibility);
   window.addEventListener("pagehide", handleVisibility);
@@ -1595,6 +1890,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     renameFolder,
     duplicateWorkspace,
     deleteWorkspace,
+    refreshCards,
+    refreshCardAccess,
     retryUpload: (nodeId: string) => {
       for (const key of [...failedUploads]) {
         if (key.startsWith(`${nodeId}|`)) failedUploads.delete(key);
@@ -1863,6 +2160,9 @@ export const duplicateCloudWorkspace = async (id: string): Promise<void> =>
 export const deleteCloudWorkspace = async (id: string): Promise<void> =>
   activeEngine?.deleteWorkspace(id);
 
+/** Guarda ya lo pendiente del espacio abierto. */
+export const flushCloudWorkspace = async (): Promise<void> => activeEngine?.flush();
+
 /** Vuelve a leer «Mis espacios» y «Compartidos conmigo». */
 export const refreshCloudWorkspaceList = async (): Promise<void> => activeEngine?.refreshList();
 
@@ -1887,6 +2187,32 @@ export const suspendCloudForCollabGuest = async (): Promise<void> =>
 /** Sala en vivo: vuelve a tu propio espacio y reanuda el autoguardado. */
 export const resumeCloudAfterCollabGuest = async (): Promise<void> =>
   activeEngine?.resumeAfterCollabGuest();
+
+/** Agrupa los avisos seguidos de la sala. */
+const CARD_REFRESH_MS = 250;
+const pendingCardRefresh = new Set<string>();
+let cardRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Vuelve a leer fichas con tu RLS (agrupa avisos seguidos de la sala). */
+export function refreshCloudCards(ids: readonly string[], delayMs = CARD_REFRESH_MS): void {
+  if (!activeEngine || ids.length === 0) return;
+  if (delayMs !== CARD_REFRESH_MS) {
+    const later = [...ids];
+    setTimeout(() => void activeEngine?.refreshCards(later), delayMs);
+    return;
+  }
+  for (const id of ids) pendingCardRefresh.add(id);
+  if (cardRefreshTimer) return;
+  cardRefreshTimer = setTimeout(() => {
+    cardRefreshTimer = null;
+    const batch = [...pendingCardRefresh];
+    pendingCardRefresh.clear();
+    void activeEngine?.refreshCards(batch);
+  }, CARD_REFRESH_MS);
+}
+
+/** Vuelve a leer los permisos de todas las fichas del espacio abierto. */
+export const refreshCloudCardAccess = async (): Promise<void> => activeEngine?.refreshCardAccess();
 
 /** Reintenta subir a la nube el archivo de un nodo cuya subida falló. */
 export function retryFileUpload(nodeId: string): void {

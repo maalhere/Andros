@@ -7,6 +7,7 @@ import { useCommentsStore, useNodeOpenCommentCount } from "@/store/useCommentsSt
 import { useCalendarStore } from "@/store/useCalendarStore";
 import { useWorkspaceRole } from "@/lib/access/workspaceRole";
 import { canCreateComment } from "@/lib/access/permissions";
+import { canCommentCard } from "@/lib/access/cardAccess";
 import { nodeHasCalendarEvents } from "@/lib/calendar/extractEvents";
 import type { EngineeringNodeData } from "@/types/workspace";
 
@@ -34,9 +35,9 @@ export const NodeCommentButton: React.FC<{ node: EngineeringNodeData; variant: "
   if (!signedIn || status === "idle" || status === "setup-missing") return null;
 
   const commenter = role === "commenter";
-  const canWrite = canCreateComment(role);
+  const canWrite = canCreateComment(role) && canCommentCard(node, role);
   // Sin comentarios: Comentarista siempre; Dueño/Editor solo al pasar el ratón en el lienzo.
-  if (count === 0 && !commenter && (!canWrite || variant !== "canvas")) return null;
+  if (count === 0 && (!canWrite || (!commenter && variant !== "canvas"))) return null;
   const reveal = count === 0 && !commenter ? "opacity-0 group-hover/node:opacity-100" : "";
 
   return (

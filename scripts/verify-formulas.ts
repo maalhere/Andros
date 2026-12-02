@@ -372,7 +372,7 @@ const linked = resolveFormula(perPerson, graphOf([budgetNode, perPerson], [edge(
 check("una fórmula conectada usa el total del presupuesto", linked.result.ok && linked.result.value === 75, linked.result);
 
 const schemaSql = fs.readFileSync("supabase/schema.sql", "utf8").replace(/\r\n/g, "\n");
-const section23 = schemaSql.slice(schemaSql.indexOf("-- 23. (Bloque 2)"));
+const section23 = schemaSql.slice(schemaSql.indexOf("-- 23. (Bloque 2)"), schemaSql.indexOf("-- 24. (Bloque 3"));
 check("SQL §23: idempotente, al final y con los 10 tipos", schemaSql.includes("-- 23. (Bloque 2)") && /drop constraint if exists workspace_nodes_type_check;[\s\S]*add constraint workspace_nodes_type_check/.test(section23) && NODE_ARCHETYPES.length === 10 && NODE_ARCHETYPES.every((t) => section23.includes(`'${t}'`)));
 check("SQL §23: no toca políticas ni datos", !/policy|delete from|update public|drop table/i.test(section23.replace(/--.*/g, "")));
 const quick = fs.readFileSync("src/lib/canvas/quickAdd.ts", "utf8");

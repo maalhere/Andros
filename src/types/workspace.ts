@@ -671,6 +671,20 @@ export interface CalendarCardPayload extends CardAppearance {
 // 7. Nodo de ingeniería (unión estricta de todos los tipos)
 // ----------------------------------------------------------------------------
 
+/** Quién ve la ficha: todo el equipo o solo el dueño y las personas elegidas. */
+export type CardVisibility = "space" | "restricted";
+/** Regla del equipo en esa ficha (supabase/schema.sql §24). */
+export type CardAccessMode = "role" | "edit" | "fill" | "comment" | "view" | "owner";
+/** Nivel de una persona en una ficha concreta (`card_grants`). */
+export type CardGrantLevel = "view" | "comment" | "fill" | "edit";
+
+export interface CardAccess {
+  visibility: CardVisibility;
+  mode: CardAccessMode;
+  /** TU excepción en esta ficha (las de otras personas solo las ve el dueño). */
+  grant: CardGrantLevel | null;
+}
+
 /** Campos comunes a cualquier nodo. */
 export interface EngineeringNodeBase {
   id: string;
@@ -684,6 +698,8 @@ export interface EngineeringNodeBase {
     y: number;
   };
   updatedAt: string;
+  /** Permisos propios de la ficha (columnas de la nube, no del `payload`). Sin reglas: ausente. */
+  access?: CardAccess;
 }
 
 export interface FileEngineeringNode extends EngineeringNodeBase {

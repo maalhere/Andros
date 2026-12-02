@@ -14,7 +14,8 @@ import {
   Wand2,
 } from "lucide-react";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
-import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
+import { useCollabStore } from "@/store/useCollabStore";
+import { useCardPermissions } from "@/lib/access/useCardPermissions";
 import { commitWithImpact, snapshotOf } from "@/lib/canvas/impactClient";
 import { KatexMath } from "@/components/math/KatexMath";
 import {
@@ -603,7 +604,7 @@ export const FormulaSheetNodeView: React.FC<{ node: FormulaSheetEngineeringNode;
   node,
 }) => {
   const data = node.formulaSheetData;
-  const readOnly = useCanvasReadOnly();
+  const { readOnly } = useCardPermissions(node);
   const [editing, setEditing] = useState(false);
   const presence = usePresenceHandlers(node.id);
   const resolved = useResolvedFormula(node.id);

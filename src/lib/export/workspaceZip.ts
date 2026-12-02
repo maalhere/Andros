@@ -7,6 +7,8 @@ import {
 } from "@/hooks/useCloudSync";
 import { sanitizeCanvasStrokes } from "@/lib/canvas/inkGeometry";
 import { requestFileDownload } from "@/lib/downloadWithPermission";
+import { withoutRestricted } from "@/lib/access/cardAccess";
+import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
 import { useCloudStore } from "@/store/useCloudStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkspaceManagerStore } from "@/store/useWorkspaceManagerStore";
@@ -118,7 +120,10 @@ function noteToMarkdown(node: Extract<EngineeringNodeData, { type: "sketch-note-
 
 /** Empaqueta el lienzo actual y lo descarga como `<nombre>.andros.zip`. */
 export async function downloadWorkspaceZip(): Promise<ExportResult> {
-  const { nodes, connections, canvasStrokes } = useWorkspaceStore.getState();
+  const { canvasStrokes, ...board } = useWorkspaceStore.getState();
+  // Solo el dueño se lleva sus fichas restringidas en la copia del espacio.
+  const { nodes, connections } =
+    currentWorkspaceRole() === "owner" ? board : withoutRestricted(board.nodes, board.connections);
   const settings = useSettingsStore.getState();
   const name = activeWorkspaceName();
 

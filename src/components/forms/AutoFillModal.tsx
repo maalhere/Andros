@@ -13,6 +13,7 @@ import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import { AutofillError, autofillContextFor, runAutofill, type AutofillSource } from "@/lib/forms/autofillClient";
 import { AUTOFILL_MAX_RAW_CHARS, AUTOFILL_MAX_REQUEST_SHEETS } from "@/lib/forms/autofill";
 import { isFieldFilled } from "@/lib/forms/formSchema";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 import { findCatalogTemplate } from "@/lib/forms/templateCatalog";
 import type { FormTemplate } from "@/types/forms";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY, SocialDialog } from "@/components/social/SocialDialog";
@@ -75,6 +76,7 @@ export const AutoFillPanel: React.FC<{ onDone?: () => void }> = ({ onDone }) => 
       nodes.filter(
         (n): n is FormSheetEngineeringNode =>
           n.type === "form-sheet-node" &&
+          !isRestrictedCard(n) &&
           n.formSheetData.fields.some((f) => f.type !== "photo" && !isFieldFilled(f))
       ),
     [nodes]

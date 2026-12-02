@@ -26,6 +26,7 @@ import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import { copyText } from "@/lib/collab/room";
 import { requestFileDownload } from "@/lib/downloadWithPermission";
 import { FREE_DAILY_LIMIT, todayKey } from "@/lib/ai/freeQuota";
+import { withoutRestricted } from "@/lib/access/cardAccess";
 import { PLAN_CATEGORY_LABELS, buildPlanDocument, planToChatSummary } from "@/lib/plan/planDocument";
 import {
   INSTRUCTION_MAX_CHARS,
@@ -109,8 +110,11 @@ export const ExportDeliverableModal: React.FC = () => {
 };
 
 const ExportStudioBody: React.FC = () => {
-  const nodes = useWorkspaceStore((s) => s.nodes);
-  const connections = useWorkspaceStore((s) => s.connections);
+  const allNodes = useWorkspaceStore((s) => s.nodes);
+  const allConnections = useWorkspaceStore((s) => s.connections);
+  // Un entregable sale del equipo (y puede pasar por la IA): sin fichas restringidas.
+  const { nodes, connections } = useMemo(() => withoutRestricted(allNodes, allConnections), [allNodes, allConnections]);
+  const leftOut = allNodes.length - nodes.length;
   const theme = useWorkspaceStore((s) => s.theme);
   const workspaceTitle = useWorkspaceTitle();
   const freeLeft = useFreeQueriesLeft();
@@ -265,6 +269,11 @@ const ExportStudioBody: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      {leftOut > 0 && (
+        <p className="text-xs text-andros-muted">
+          {leftOut === 1 ? "Una ficha restringida no se incluye." : `${leftOut} fichas restringidas no se incluyen.`}
+        </p>
+      )}
       {/* Índice del documento */}
       {empty ? (
         <p className="text-xs text-andros-muted">

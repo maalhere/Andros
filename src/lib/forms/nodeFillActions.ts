@@ -13,6 +13,7 @@ import { isCanvasReadOnly } from "@/store/useCollabStore";
 import { toast } from "@/store/useToastStore";
 import { isApplyingRemoteCollab } from "@/lib/collab/remoteFlag";
 import type { FormField, FormSheetEngineeringNode } from "@/types/workspace";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 import { patchFormSheet } from "./formActions";
 import {
   applyFillSuggestions,
@@ -35,7 +36,8 @@ export function planForSheet(nodeId: string): FillPlan | null {
   const sheet = sheetById(nodeId);
   if (!sheet) return null;
   const ids = new Set(neighborIds(nodeId, connections));
-  return buildFillSuggestions(sheet, nodes.filter((n) => ids.has(n.id)));
+  // Lo que hay en una ficha restringida no se copia a otra.
+  return buildFillSuggestions(sheet, nodes.filter((n) => ids.has(n.id) && !isRestrictedCard(n)));
 }
 
 /**

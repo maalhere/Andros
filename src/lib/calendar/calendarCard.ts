@@ -8,7 +8,15 @@
 
 import type { CalendarCardPayload, CalendarOwnEvent, EngineeringNodeData } from "@/types/workspace";
 import { cardAppearance } from "@/lib/canvas/cardColors";
-import { formatEventDate, formatEventTime, formatIsoDate, isValidDate, type CalendarEvent } from "./extractEvents";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
+import {
+  CALENDAR_EVENT_TYPES,
+  formatEventDate,
+  formatEventTime,
+  formatIsoDate,
+  isValidDate,
+  type CalendarEvent,
+} from "./extractEvents";
 import { addDays } from "./ics";
 
 export const CALENDAR_CODE_TAG = "CALENDARIO";
@@ -166,6 +174,14 @@ export function agenda(
     .map(([date, list]) => ({ date, events: list }))
     .sort((a, b) => a.date.localeCompare(b.date));
   return past ? groups.reverse() : groups;
+}
+
+/**
+ * Fichas que aportan fechas a un calendario: las suyas propias y las de las
+ * demás, salvo las restringidas (sus fechas no salen de la ficha).
+ */
+export function calendarSources(nodes: readonly EngineeringNodeData[], calendarId: string): EngineeringNodeData[] {
+  return nodes.filter((n) => CALENDAR_EVENT_TYPES.has(n.type) && (n.id === calendarId || !isRestrictedCard(n)));
 }
 
 /** Evento propio de ESTA ficha al que corresponde un hito, o `null` si viene de otra. */

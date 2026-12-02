@@ -212,11 +212,13 @@ export const SheetCellInput: React.FC<{
   placeholder?: string;
   /** Texto en reposo (formato de moneda…); al editar se ve lo que se escribió. */
   display?: string;
-}> = ({ nodeId, address, label, numeric, isHeader, cell, placeholder, display }) => {
+  /** Los permisos de la ficha no dejan escribir en esta celda. */
+  locked?: boolean;
+}> = ({ nodeId, address, label, numeric, isHeader, cell, placeholder, display, locked: cardLocked = false }) => {
   const [draft, setDraft] = useState<string | null>(null);
   const session = useRef<CellSession | null>(null);
   // Sala llena o rol sin edición: la celda se lee y se copia, pero no se escribe.
-  const locked = useCanvasReadOnly();
+  const locked = useCanvasReadOnly() || cardLocked;
   /** Primer clic: el ratón quitaría la selección y lo escrito se mezclaría con el valor anterior. */
   const selectOnMouseUp = useRef(false);
   const live = useLiveSync();

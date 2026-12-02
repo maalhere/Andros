@@ -55,6 +55,8 @@ import {
 import { withCardColor } from "@/lib/canvas/cardColors";
 import { cardWidthOf } from "@/lib/canvas/cardSize";
 import { isNodeArchetype } from "@/lib/canvas/nodePayload";
+import { canDeleteCard, canEditCard, canFillCard, fillOnlyPatch, hasRules } from "@/lib/access/cardAccess";
+import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
 import { BUDGET_CODE_TAG, createBudgetPayload } from "@/lib/budget/budgetSheet";
 import { CALENDAR_CODE_TAG, createCalendarPayload } from "@/lib/calendar/calendarCard";
 import { addToSelection, primarySelectedId, pruneSelection, toggleInSelection } from "@/lib/canvas/selection";
@@ -1314,6 +1316,19 @@ export const INITIAL_CONNECTIONS: NodeConnection[] = [
 // 4. STORE
 // ============================================================================
 
+// Permisos por ficha (la RLS de Supabase es la que realmente bloquea). Los
+// cambios que llegan de la sala no pasan por aquí: usan `setState` directo.
+const mayEdit = (node: EngineeringNodeData): boolean =>
+  !hasRules(node.access) || canEditCard(node, currentWorkspaceRole());
+const mayDelete = (node: EngineeringNodeData): boolean =>
+  !hasRules(node.access) || canDeleteCard(node, currentWorkspaceRole());
+
+function allowedPatch(node: EngineeringNodeData, patch: NodePayloadPatch): NodePayloadPatch | null {
+  if (mayEdit(node)) return patch;
+  if (!canFillCard(node, currentWorkspaceRole())) return null;
+  return fillOnlyPatch(node, patch as Record<string, unknown>) as NodePayloadPatch | null;
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   theme: "dark",
 
@@ -1389,7 +1404,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         nodes: state.nodes.map((node) => {
           const move = byId.get(node.id);
-          return move ? { ...node, position: { x: move.x, y: move.y } } : node;
+          return move && mayEdit(node) ? { ...node, position: { x: move.x, y: move.y } } : node;
         }),
       };
     }),
@@ -1397,7 +1412,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   updateNodePosition: (id, x, y) =>
     set((state) => ({
       nodes: state.nodes.map((node) =>
-        node.id === id ? { ...node, position: { x, y } } : node
+        node.id === id && mayEdit(node) ? { ...node, position: { x, y } } : node
       ),
     })),
 
@@ -1423,8 +1438,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   removeNodes: (ids, options) =>
     set((state) => {
-      const gone = new Set(ids);
-      if (!state.nodes.some((node) => gone.has(node.id))) return {};
+      const wanted = new Set(ids);
+      const gone = new Set(state.nodes.filter((n) => wanted.has(n.id) && mayDelete(n)).map((n) => n.id));
+      if (gone.size === 0) return {};
       for (const node of state.nodes) {
         if (gone.has(node.id) && node.type === "file-node" && !options?.keepFileUrl) {
           revokeLocalFileUrl(node.fileData.downloadUrl);
@@ -1451,7 +1467,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   runNodeSimulation: (id) =>
     set((state) => ({
       nodes: state.nodes.map((node) => {
-        if (node.id !== id || !node.metrics) return node;
+        if (node.id !== id || !node.metrics || !mayEdit(node)) return node;
         const randomStress = (220 + Math.random() * 45).toFixed(1);
         const randomSafety = (1.65 + Math.random() * 0.45).toFixed(2);
         return {
@@ -1470,10 +1486,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }),
     })),
 
-  updateNodePayload: (id, patch) =>
+  updateNodePayload: (id, requested) =>
     set((state) => ({
       nodes: state.nodes.map((node): EngineeringNodeData => {
         if (node.id !== id) return node;
+        // Permisos por ficha: sin edición no cambia; con «Solo llenar», solo valores.
+        const patch = allowedPatch(node, requested);
+        if (!patch) return node;
 
         switch (node.type) {
           case "file-node":
@@ -1570,7 +1589,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   updateNodeMeta: (id, patch) =>
     set((state) => ({
       nodes: state.nodes.map((node) =>
-        node.id === id ? { ...node, ...patch, updatedAt: "Ahora mismo" } : node
+        node.id === id && mayEdit(node) ? { ...node, ...patch, updatedAt: "Ahora mismo" } : node
       ),
     })),
 
@@ -1579,7 +1598,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const wanted = new Set(ids);
       return {
         nodes: state.nodes.map((node) =>
-          wanted.has(node.id) ? { ...withCardColor(node, color), updatedAt: "Ahora mismo" } : node
+          wanted.has(node.id) && mayEdit(node) ? { ...withCardColor(node, color), updatedAt: "Ahora mismo" } : node
         ),
       };
     }),
@@ -1765,7 +1784,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         nodes: state.nodes.map((node) => ({
           ...node,
-          position: positionById.get(node.id) ?? node.position,
+          position: (mayEdit(node) ? positionById.get(node.id) : undefined) ?? node.position,
         })),
       };
     }),
@@ -1870,7 +1889,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   aiUpdateNodeNote: (nodeId, content, mode = "append") => {
     const target = get().nodes.find((n) => n.id === nodeId);
     const clean = content.trim();
-    if (!target || !clean) return false;
+    if (!target || !clean || !mayEdit(target)) return false;
 
     set((state) => ({
       nodes: state.nodes.map((node): EngineeringNodeData => {
@@ -1940,7 +1959,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({
       nodes: state.nodes.map((node) => {
         const position = positions.get(node.id);
-        return position ? { ...node, position } : node;
+        return position && mayEdit(node) ? { ...node, position } : node;
       }),
       // Se lleva la vista al inicio del lienzo para ver las zonas completas.
       canvasTransform: { x: 0, y: 0, scale: state.canvasTransform.scale },
@@ -2091,7 +2110,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       connected.add(c.fromNodeId);
       connected.add(c.toNodeId);
     }
-    const orphans = nodes.filter((n) => !connected.has(n.id));
+    const orphans = nodes.filter((n) => !connected.has(n.id) && mayDelete(n));
     if (orphans.length === 0) return 0;
     const orphanIds = new Set(orphans.map((n) => n.id));
     for (const node of orphans) {
@@ -2111,14 +2130,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   resetWorkspace: (options) => {
+    // Las fichas con permisos propios solo las borra el dueño del espacio.
+    const kept = get().nodes.filter((node) => !mayDelete(node));
+    const keptIds = new Set(kept.map((node) => node.id));
     for (const node of get().nodes) {
-      if (node.type === "file-node" && !options?.keepFileUrl) {
+      if (node.type === "file-node" && !options?.keepFileUrl && !keptIds.has(node.id)) {
         revokeLocalFileUrl(node.fileData.downloadUrl);
       }
     }
     set({
-      nodes: [],
-      connections: [],
+      nodes: kept,
+      connections: get().connections.filter((c) => keptIds.has(c.fromNodeId) && keptIds.has(c.toNodeId)),
       canvasStrokes: [],
       inkHistory: [],
       selectedNodeIds: [],
@@ -2171,7 +2193,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   cutSelectedCards: (options) => {
     const state = get();
-    const ids = options?.ids ?? state.selectedNodeIds;
+    const wanted = new Set(options?.ids ?? state.selectedNodeIds);
+    const ids = state.nodes.filter((n) => wanted.has(n.id) && mayDelete(n)).map((n) => n.id);
     const clipboard = createClipboard("cut", ids, state.nodes, state.connections, options?.workspaceId);
     if (!clipboard) return null;
     retainFileUrls(clipboard);

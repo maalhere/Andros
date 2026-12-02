@@ -8,6 +8,7 @@ import type { EngineeringNodeData, NodeArchetype, NodeConnection } from "@/types
 import type { PortfolioSnapshot, PortfolioSnapshotNode } from "@/types/arena";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isNodeArchetype } from "@/lib/canvas/nodePayload";
+import { withoutRestricted } from "@/lib/access/cardAccess";
 
 const MAX_NODES = 40;
 const MODEL_EXTENSIONS = new Set(["stl", "obj", "3mf", "step", "stp", "gx", "gcode", "ply", "glb", "gltf"]);
@@ -60,9 +61,11 @@ function fromMinimal(
 /** Instantánea del lienzo abierto ahora mismo. */
 export function snapshotFromCanvas(
   workspaceName: string,
-  nodes: EngineeringNodeData[],
-  connections: NodeConnection[]
+  allNodes: EngineeringNodeData[],
+  allConnections: NodeConnection[]
 ): PortfolioSnapshot {
+  // El portafolio es público: sin fichas restringidas.
+  const { nodes, connections } = withoutRestricted(allNodes, allConnections);
   return fromMinimal(
     workspaceName,
     nodes.map((n) => ({
@@ -82,8 +85,14 @@ export function snapshotFromCanvas(
 export async function snapshotFromCloudWorkspace(workspaceId: string, workspaceName: string): Promise<PortfolioSnapshot | null> {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) return null;
+  const columns = "id, type, title, position_x, position_y, payload";
+  const readNodes = () => supabase.from("workspace_nodes").select(columns).eq("workspace_id", workspaceId);
   const [nodesRes, connRes] = await Promise.all([
-    supabase.from("workspace_nodes").select("id, type, title, position_x, position_y, payload").eq("workspace_id", workspaceId).limit(400),
+    // Sin fichas restringidas (base aún sin §24: no existe la columna y no hay ninguna).
+    readNodes()
+      .eq("visibility", "space")
+      .limit(400)
+      .then((result) => (result.error?.code === "42703" ? readNodes().limit(400) : result)),
     supabase.from("workspace_connections").select("from_node_id, to_node_id").eq("workspace_id", workspaceId).limit(800),
   ]);
   if (nodesRes.error) return null;

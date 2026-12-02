@@ -21,6 +21,11 @@
 // se aplican con la misma marca remota, así que tampoco rebotan. Solo viven en
 // la sesión (no se guardan en la nube).
 //
+// Fichas con permisos propios (§24): su contenido NUNCA viaja por la sala, ni el
+// de los cables y alertas de las restringidas. Cuando la nube confirma el
+// guardado se emite solo `{ id }` y cada quien la relee con su RLS. Quien recibe
+// aplica la misma regla: si para él la ficha tiene permisos, ignora el contenido.
+//
 // Permisos y comentarios (Sprint 16 → 17B):
 //   · Los cambios de lienzo solo se aplican si el remitente tiene permiso de
 //     edición VERIFICADO en la base (`isReadOnlySender` deniega por defecto).
@@ -41,7 +46,9 @@ import type { EngineeringNodeData, FormPhoto } from "@/types/workspace";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useImpactStore } from "@/store/useImpactStore";
 import { sanitizeAlertEntry } from "@/lib/canvas/impact";
-import { parseImportedConnection, parseImportedNode } from "@/hooks/useCloudSync";
+import { parseImportedConnection, parseImportedNode, refreshCloudCards } from "@/hooks/useCloudSync";
+import { isGuardedCard, isRestrictedCard } from "@/lib/access/cardAccess";
+import { onCardsSaved } from "./cardSignals";
 import { isApplyingRemoteCollab, runAsRemoteCollab } from "./remoteFlag";
 import { isReadOnlySender } from "@/lib/access/memberRoles";
 import { pruneSelection } from "@/lib/canvas/selection";
@@ -105,6 +112,9 @@ function nodeForWire(node: EngineeringNodeData): EngineeringNodeData {
   return unusable ? { ...node, fileData: { ...node.fileData, downloadUrl: "" } } : node;
 }
 
+const restrictedIds = (nodes: readonly EngineeringNodeData[]): Set<string> =>
+  new Set(nodes.filter(isRestrictedCard).map((n) => n.id));
+
 /** Empieza a emitir los cambios locales del lienzo. Devuelve la función para detenerse. */
 export function startCanvasSync(options: CanvasSyncOptions): () => void {
   const pendingNodes = new Map<string, EngineeringNodeData>();
@@ -121,7 +131,9 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
 
   const sendNodeNow = (node: EngineeringNodeData) => {
     const workspaceId = options.getWorkspaceId();
-    if (!workspaceId) return;
+    // Pudo recibir permisos propios mientras esperaba su turno.
+    const latest = useWorkspaceStore.getState().nodes.find((n) => n.id === node.id) ?? node;
+    if (!workspaceId || isGuardedCard(node) || isGuardedCard(latest)) return;
     const payload: NodeUpsertPayload = { ...base(workspaceId), node: nodeForWire(node) };
     if (byteLength(payload) > MAX_EVENT_BYTES) {
       if (!warnedOversize) console.warn("[Andros · sala] Un nodo es demasiado grande para enviarlo en vivo.");
@@ -176,11 +188,13 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
     if (state.nodes !== prev.nodes) {
       const before = new Map(prev.nodes.map((n) => [n.id, n]));
       for (const node of state.nodes) {
-        if (before.get(node.id) !== node) queueNode(node);
+        if (before.get(node.id) !== node && !isGuardedCard(node)) queueNode(node);
         before.delete(node.id);
       }
-      for (const id of before.keys()) {
+      for (const [id, removed] of before) {
         cancelNode(id);
+        // El aviso sale cuando la nube confirma el borrado.
+        if (isGuardedCard(removed)) continue;
         const payload: NodeDeletePayload = { ...base(workspaceId), id };
         options.send("node:delete", payload);
       }
@@ -189,8 +203,9 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
     if (state.connections !== prev.connections) {
       const before = new Map(prev.connections.map((c) => [c.id, c]));
       const liveNodeIds = new Set(state.nodes.map((n) => n.id));
+      const restricted = restrictedIds([...state.nodes, ...prev.nodes]);
       for (const edge of state.connections) {
-        if (before.get(edge.id) !== edge) {
+        if (before.get(edge.id) !== edge && !restricted.has(edge.fromNodeId) && !restricted.has(edge.toNodeId)) {
           const payload: EdgeUpsertPayload = { ...base(workspaceId), edge };
           options.send("edge:upsert", payload);
         }
@@ -200,6 +215,7 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
         // Los cables de un nodo borrado los quita el receptor junto con el nodo.
         const edge = prev.connections.find((c) => c.id === id);
         if (edge && (!liveNodeIds.has(edge.fromNodeId) || !liveNodeIds.has(edge.toNodeId))) continue;
+        if (edge && (restricted.has(edge.fromNodeId) || restricted.has(edge.toNodeId))) continue;
         const payload: EdgeDeletePayload = { ...base(workspaceId), id };
         options.send("edge:delete", payload);
       }
@@ -213,8 +229,10 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
     const workspaceId = options.getWorkspaceId();
     if (!workspaceId) return;
     const before = new Map(prev.alerts.map((a) => [a.id, a]));
+    const restricted = restrictedIds(useWorkspaceStore.getState().nodes);
     for (const alert of state.alerts) {
-      if (before.get(alert.id) !== alert) {
+      const open = !restricted.has(alert.sourceNodeId) && !restricted.has(alert.targetNodeId);
+      if (before.get(alert.id) !== alert && open) {
         const payload: AlertUpsertPayload = { ...base(workspaceId), alert };
         options.send("alert:upsert", payload);
       }
@@ -226,9 +244,20 @@ export function startCanvasSync(options: CanvasSyncOptions): () => void {
     }
   });
 
+  // Fichas con permisos propios: solo el id, y solo cuando ya están en la nube.
+  const unsubscribeSaved = onCardsSaved((ids) => {
+    const workspaceId = options.getWorkspaceId();
+    if (!workspaceId) return;
+    for (const id of ids) {
+      const payload: NodeUpsertPayload = { ...base(workspaceId), id };
+      options.send("node:upsert", payload);
+    }
+  });
+
   return () => {
     unsubscribe();
     unsubscribeAlerts();
+    unsubscribeSaved();
     for (const timer of nodeTimers.values()) clearTimeout(timer);
     nodeTimers.clear();
     pendingNodes.clear();
@@ -289,6 +318,13 @@ function blocked(payload: { workspaceId: unknown; senderUserId: unknown }): bool
   return isReadOnlySender(payload.workspaceId, payload.senderUserId);
 }
 
+/** Ficha que, para quien recibe, tiene permisos propios. */
+const locallyGuarded = (id: string): boolean =>
+  useWorkspaceStore.getState().nodes.some((n) => n.id === id && isGuardedCard(n));
+
+/** El borrado llega antes de que su autor lo guarde: se relee un poco después. */
+const DELETE_RECHECK_MS = 3_000;
+
 /**
  * Todo lo que llega por la sala se aplica SOLO en memoria: el remitente ya lo
  * guardó con su propia sesión. El receptor nunca escribe ni borra por él.
@@ -298,6 +334,11 @@ export const REMOTE_APPLY_OPTIONS = { persist: false } as const;
 export function applyRemoteNodeUpsert(payload: NodeUpsertPayload): void {
   if (blocked(payload)) return;
   const node = parseImportedNode(payload.node);
+  const id = node?.id ?? payload.id;
+  if (typeof id === "string" && (!node || locallyGuarded(id))) {
+    refreshCloudCards([id]);
+    return;
+  }
   if (!node) return;
   runAsRemoteCollab(
     () =>
@@ -315,6 +356,10 @@ export function applyRemoteNodeUpsert(payload: NodeUpsertPayload): void {
 export function applyRemoteNodeDelete(payload: NodeDeletePayload): void {
   if (blocked(payload)) return;
   if (typeof payload.id !== "string") return;
+  if (locallyGuarded(payload.id)) {
+    refreshCloudCards([payload.id], DELETE_RECHECK_MS);
+    return;
+  }
   runAsRemoteCollab(
     () =>
       useWorkspaceStore.setState((state) => {
@@ -340,6 +385,13 @@ export function applyRemoteEdgeUpsert(payload: EdgeUpsertPayload): void {
   if (blocked(payload)) return;
   const edge = parseImportedConnection(payload.edge);
   if (!edge) return;
+  const restricted = [edge.fromNodeId, edge.toNodeId].filter((id) =>
+    useWorkspaceStore.getState().nodes.some((n) => n.id === id && isRestrictedCard(n))
+  );
+  if (restricted.length > 0) {
+    refreshCloudCards(restricted, DELETE_RECHECK_MS);
+    return;
+  }
   runAsRemoteCollab(
     () =>
       useWorkspaceStore.setState((state) => {

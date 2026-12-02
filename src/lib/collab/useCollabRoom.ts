@@ -40,6 +40,7 @@ import {
 import {
   openCloudWorkspace,
   openWorkspaceFromLink,
+  refreshCloudCardAccess,
   refreshCloudWorkspaceList,
   resumeCloudAfterCollabGuest,
 } from "@/hooks/useCloudSync";
@@ -660,7 +661,9 @@ function scheduleVerifiedRefresh(accessChanged: boolean): void {
     session.refreshTimer = null;
     session.refreshAccess = false;
     void refreshComments({ quiet: true });
-    if (access) void refreshOwnAccess();
+    if (access) {
+      void refreshOwnAccess().then(() => refreshCloudCardAccess());
+    }
   }, REFRESH_NOTICE_DELAY_MS);
 }
 

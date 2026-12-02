@@ -2,10 +2,15 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ClipboardPaste, Copy, Scissors, Trash2 } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import { ClipboardPaste, Copy, Lock, Scissors, Trash2 } from "lucide-react";
 import { useCardMenuStore, type CardMenuRequest } from "@/store/useCardMenuStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useCanvasReadOnly } from "@/store/useCollabStore";
+import { useCardPermissionsStore } from "@/store/useCardPermissionsStore";
+import { useCloudStore } from "@/store/useCloudStore";
+import { useWorkspaceRole } from "@/lib/access/workspaceRole";
+import { canDeleteCard, canEditCard, isRestrictedCard } from "@/lib/access/cardAccess";
 import { copyCards, cutCards, pasteClipboard } from "@/lib/canvas/clipboardActions";
 import { deleteNodesWithUndo, recolorWithUndo } from "@/lib/canvas/undoable";
 import { menuTargets } from "@/lib/canvas/selection";
@@ -14,10 +19,11 @@ import { CardColorPicker } from "./CardColorPicker";
 import { Kbd, useModKey } from "./Kbd";
 
 // ============================================================================
-// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Color · Copiar · Cortar · Pegar · Eliminar)
+// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Color · Permisos · Copiar · Cortar · Pegar · Eliminar)
 // Flechas para moverse, Esc o un clic fuera para cerrar. En solo lectura solo queda
 // «Copiar»; «Pegar» aparece cuando hay algo en el portapapeles. «Eliminar»
 // deja el aviso con «Deshacer» (mismo atajo: Supr con la ficha seleccionada).
+// «Permisos» solo lo ve el dueño del espacio, sobre una única ficha.
 // ============================================================================
 
 const EDGE = 8;
@@ -37,6 +43,12 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const [targets] = useState(() =>
     menu.nodeId ? menuTargets(useWorkspaceStore.getState().selectedNodeIds, menu.nodeId) : []
   );
+  const role = useWorkspaceRole();
+  const inCloud = useCloudStore((s) => Boolean(s.user && s.workspaceId));
+  const cards = useWorkspaceStore(useShallow((s) => s.nodes.filter((n) => targets.includes(n.id))));
+  const canCopy = cards.some((n) => !isRestrictedCard(n));
+  const canRemove = !readOnly && cards.every((n) => canDeleteCard(n, role));
+  const canRecolor = !readOnly && cards.every((n) => canEditCard(n, role));
   const color = useCommonCardColor(targets);
   const suffix = targets.length > 1 ? ` ${targets.length} fichas` : "";
   const mod = useModKey();
@@ -47,8 +59,10 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const items = [
     ...(nodeId && nodeExists
       ? [
-          { id: "copy", label: `Copiar${suffix}`, keys: [mod, "C"], Icon: Copy, danger: false, run: () => copyCards(targets) },
-          ...(readOnly
+          ...(canCopy
+            ? [{ id: "copy", label: `Copiar${suffix}`, keys: [mod, "C"], Icon: Copy, danger: false, run: () => copyCards(targets) }]
+            : []),
+          ...(!canRemove || !canCopy
             ? []
             : [{ id: "cut", label: `Cortar${suffix}`, keys: [mod, "X"], Icon: Scissors, danger: false, run: () => cutCards(targets) }]),
         ]
@@ -56,7 +70,10 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
     ...(!readOnly && hasClipboard
       ? [{ id: "paste", label: "Pegar", keys: [mod, "V"], Icon: ClipboardPaste, danger: false, run: () => pasteClipboard(pasteAt) }]
       : []),
-    ...(nodeId && nodeExists && !readOnly
+    ...(nodeId && nodeExists && role === "owner" && inCloud && targets.length === 1
+      ? [{ id: "access", label: "Permisos", keys: [], Icon: Lock, danger: false, run: () => useCardPermissionsStore.getState().openFor(nodeId) }]
+      : []),
+    ...(nodeId && nodeExists && canRemove
       ? [{ id: "delete", label: `Eliminar${suffix}`, keys: ["Supr"], Icon: Trash2, danger: true, run: () => deleteNodesWithUndo(targets) }]
       : []),
   ];
@@ -145,7 +162,7 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
           </span>
         </button>
       ))}
-      {nodeId && nodeExists && !readOnly && (
+      {nodeId && nodeExists && canRecolor && (
         <CardColorPicker
           itemRole="menuitemradio"
           value={color}

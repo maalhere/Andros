@@ -14,6 +14,7 @@ import { serializeBudget } from "@/lib/budget/budgetSheet";
 import { serializeCalendar } from "@/lib/calendar/calendarCard";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
+import { withoutRestricted } from "@/lib/access/cardAccess";
 
 /** Límite de texto por nodo para no saturar el contexto del modelo. */
 const MAX_EXCERPT_CHARS = 1500;
@@ -106,11 +107,16 @@ function excerptOf(node: EngineeringNodeData, graph: FormulaGraph): string | und
 }
 
 export function buildOracleCanvasContext(
-  nodes: EngineeringNodeData[],
-  connections: NodeConnection[],
-  selectedNodeId: string | null,
-  linkedNodeId: string | null
+  allNodes: EngineeringNodeData[],
+  allConnections: NodeConnection[],
+  selectedId: string | null,
+  linkedId: string | null
 ): OracleCanvasContext {
+  // Las fichas restringidas nunca llegan a la IA.
+  const { nodes, connections } = withoutRestricted(allNodes, allConnections);
+  const visibleId = (id: string | null) => (id !== null && nodes.some((n) => n.id === id) ? id : null);
+  const selectedNodeId = visibleId(selectedId);
+  const linkedNodeId = visibleId(linkedId);
   const neighbors = new Map<string, Set<string>>();
   for (const c of connections) {
     if (!neighbors.has(c.fromNodeId)) neighbors.set(c.fromNodeId, new Set());

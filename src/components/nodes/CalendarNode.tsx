@@ -3,13 +3,12 @@
 import React, { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChevronLeft, ChevronRight, CornerUpRight, Download, Pencil, Plus, X } from "lucide-react";
-import { useCanvasReadOnly } from "@/store/useCollabStore";
+import { useCardPermissions } from "@/lib/access/useCardPermissions";
 import { useCalendarView, useCalendarViewStore } from "@/store/useCalendarViewStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useNowMinute } from "@/hooks/useNow";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
 import {
-  CALENDAR_EVENT_TYPES,
   extractCalendarEvents,
   formatEventDate,
   formatEventTime,
@@ -21,6 +20,7 @@ import {
   EVENT_TITLE_MAX,
   WEEKDAYS,
   agenda,
+  calendarSources,
   draftFromEvent,
   eventsByDay,
   isoDayOf,
@@ -59,7 +59,7 @@ export const CalendarNodeView: React.FC<{ node: CalendarEngineeringNode; variant
   node,
 }) => {
   const data = node.calendarData;
-  const readOnly = useCanvasReadOnly();
+  const { readOnly } = useCardPermissions(node);
   const view = useCalendarView(node.id);
   const setView = useCalendarViewStore((s) => s.setView);
   const [form, setForm] = useState<FormState | null>(null);
@@ -69,7 +69,7 @@ export const CalendarNodeView: React.FC<{ node: CalendarEngineeringNode; variant
   const today = isoDayOf(useNowMinute());
   // Solo las fichas que pueden aportar fechas: mover una imagen no recalcula nada.
   const sources = useDeferredValue(
-    useWorkspaceStore(useShallow((s) => s.nodes.filter((n) => CALENDAR_EVENT_TYPES.has(n.type))))
+    useWorkspaceStore(useShallow((s) => calendarSources(s.nodes, node.id)))
   );
   const events = useMemo(
     () => extractCalendarEvents(sources, new Date(`${today}T12:00:00`), CALENDAR_CARD_LIMIT),

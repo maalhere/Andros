@@ -23,6 +23,7 @@ import {
 import { instantiateTemplate, isFieldFilled } from "./formSchema";
 import { insertSheetBatch, patchFormSheet } from "./formActions";
 import { connectedContextSummary } from "./nodeFill";
+import { isRestrictedCard, withoutRestricted } from "@/lib/access/cardAccess";
 
 export class AutofillError extends Error {
   constructor(
@@ -65,7 +66,8 @@ function schemaFor(source: AutofillSource, ref: string): AutofillSheetSchema {
  * para que la IA complete con datos reales del proyecto. Vacío si no hay.
  */
 export function autofillContextFor(sources: readonly AutofillSource[]): string {
-  const { nodes, connections } = useWorkspaceStore.getState();
+  const state = useWorkspaceStore.getState();
+  const { nodes, connections } = withoutRestricted(state.nodes, state.connections);
   const parts: string[] = [];
   for (const source of sources) {
     if (source.kind !== "canvas") continue;
@@ -105,9 +107,14 @@ function applyValues(fields: FormField[], values: Record<string, AutofillValue>,
 
 export async function runAutofill(
   rawText: string,
-  sources: AutofillSource[],
+  requested: AutofillSource[],
   signal?: AbortSignal
 ): Promise<AutofillOutcome> {
+  // Una ficha restringida no se manda a la IA ni siquiera vacía.
+  const sources = requested.filter((s) => s.kind === "template" || !isRestrictedCard(s.node));
+  if (sources.length === 0) {
+    throw new AutofillError("Las fichas restringidas no se llenan con IA.", "service");
+  }
   const quota = checkFreeQuota();
   if (!quota.ok) throw new AutofillError(quota.message, "quota");
 

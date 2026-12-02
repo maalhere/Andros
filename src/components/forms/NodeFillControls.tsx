@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { AtSign, Check, Link2, Search, Wand2, X } from "lucide-react";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 import { commitWithImpact } from "@/lib/canvas/impactClient";
 import { updateFormField } from "@/lib/forms/formActions";
 import {
@@ -35,7 +36,9 @@ function useNeighbors(nodeId: string) {
   const connections = useWorkspaceStore((s) => s.connections);
   return useMemo(() => {
     const ids = neighborIds(nodeId, connections);
-    return { nodes, neighbors: nodes.filter((n) => ids.includes(n.id)), ids };
+    // Lo que hay en una ficha restringida no se copia a otra.
+    const open = nodes.filter((n) => !isRestrictedCard(n));
+    return { nodes: open, neighbors: open.filter((n) => ids.includes(n.id)), ids };
   }, [nodeId, nodes, connections]);
 }
 

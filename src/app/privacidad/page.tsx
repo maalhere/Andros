@@ -70,6 +70,14 @@ export default function PrivacidadPage() {
           cada miembro puede salir cuando quiera.
         </li>
         <li>
+          <strong>Permisos por ficha</strong>: el dueño puede limitar quién ve, comenta, llena o
+          cambia una ficha concreta. Guardamos la regla de esa ficha y, por cada persona con una
+          excepción, su identificador y su nivel. Cada persona ve solo sus propias excepciones; el
+          dueño, todas. El contenido de una ficha restringida no sale en la Vista Invitado, no se
+          envía a la IA ni a la sala en vivo y no se puede copiar; solo el dueño la incluye en su
+          copia .zip.
+        </li>
+        <li>
           <strong>Comentarios del tablero</strong>: guardamos el texto de cada comentario, la
           tarjeta a la que está anclado (si la hay), tu identificador, el nombre visible con el que
           lo firmaste, la fecha y si está resuelto. Solo los ven el dueño y los miembros de ese

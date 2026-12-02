@@ -25,8 +25,8 @@ const ACTIONS: Record<ResolutionMeta["history"][number]["action"], string> = {
   edited: "Editada",
 };
 
-export const ResolutionPanel: React.FC<{ nodeId: string; meta: ResolutionMeta }> = ({ nodeId, meta }) => {
-  const readOnly = useCanvasReadOnly();
+export const ResolutionPanel: React.FC<{ nodeId: string; meta: ResolutionMeta; locked?: boolean }> = ({ nodeId, meta, locked = false }) => {
+  const readOnly = useCanvasReadOnly() || locked;
   const nodes = useWorkspaceStore((s) => s.nodes);
   const done = meta.status === "done";
   const [editing, setEditing] = useState(false);

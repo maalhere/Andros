@@ -9,6 +9,7 @@ import { getUserAiKey } from "@/store/useAiProvidersStore";
 import { checkFreeQuota, recordFreeQuery } from "@/store/useAiQuotaStore";
 import { sessionAuthHeader } from "@/lib/supabase/authHeader";
 import { impactSnapshot } from "@/lib/canvas/impact";
+import { withoutRestricted } from "@/lib/access/cardAccess";
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 import type { CdeSetupResponse } from "@/app/api/oracle/cde-setup/route";
 import type { CdeReportResponse } from "@/app/api/oracle/cde-report/route";
@@ -55,8 +56,8 @@ export async function requestSetupPlan(description: string, areas: string[], sig
 
 /** Tarjetas del lienzo como contexto corto para evaluar un reporte. */
 export function reportCardsFrom(nodes: readonly EngineeringNodeData[], connections: readonly NodeConnection[]): ReportCardInput[] {
-  const graph = { nodes: [...nodes], connections: [...connections] };
-  return nodes.slice(0, 40).map((n) => ({
+  const graph = withoutRestricted([...nodes], [...connections]);
+  return graph.nodes.slice(0, 40).map((n) => ({
     id: n.id,
     title: n.title,
     area: n.type === "form-sheet-node" ? n.formSheetData.area : undefined,

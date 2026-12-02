@@ -295,7 +295,7 @@ const MessageItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
               className="mt-1 max-w-full min-h-11 md:min-h-0 flex items-center gap-1 text-[11px] text-andros-accent-ink hover:underline underline-offset-2 disabled:text-andros-muted disabled:no-underline"
             >
               <Link2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{linkedTitle ? `En «${linkedTitle}»` : "Tarjeta eliminada"}</span>
+              <span className="truncate">{linkedTitle ? `En «${linkedTitle}»` : "Tarjeta no disponible"}</span>
             </button>
           )}
         </div>

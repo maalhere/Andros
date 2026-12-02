@@ -59,7 +59,8 @@ export function patchFormSheet(
   const next = patch(node.formSheetData);
   if (!next) return false;
   ws().updateNodePayload(nodeId, next);
-  return true;
+  // Los permisos de la ficha pueden haber rechazado el cambio.
+  return getSheet(nodeId)?.formSheetData !== node.formSheetData;
 }
 
 export function updateFormField(nodeId: string, fieldId: string, patch: Partial<FormField>): boolean {

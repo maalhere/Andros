@@ -45,6 +45,7 @@ import { useSocialSync } from "@/lib/social/useSocialSync";
 import { UsernameSetupModal } from "@/components/social/UsernameSetupModal";
 import { FriendsModal } from "@/components/social/FriendsModal";
 import { ShareWorkspaceModal } from "@/components/social/ShareWorkspaceModal";
+import { CardPermissionsModal } from "@/components/social/CardPermissionsModal";
 import { EmptyWorkspaceStarter } from "@/components/shared/EmptyWorkspaceStarter";
 import { UnifiedAlertsBar } from "@/components/cde/UnifiedAlertsBar";
 import { WorkspaceChatPanel } from "@/components/cde/WorkspaceChatPanel";
@@ -162,6 +163,7 @@ export default function AndrosWorkspacePage() {
       <ExportDeliverableModal />
       <FriendsModal />
       <ShareWorkspaceModal />
+      <CardPermissionsModal />
       <CommentsDrawer />
       <WorkspaceChatPanel />
       {calendarMounted && <CalendarSyncModal />}

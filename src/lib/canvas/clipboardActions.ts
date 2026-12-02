@@ -10,6 +10,7 @@ import { useCloudStore } from "@/store/useCloudStore";
 import { isCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
 import { toast } from "@/store/useToastStore";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 
 const ws = () => useWorkspaceStore.getState();
 
@@ -23,9 +24,18 @@ function allowEdit(): boolean {
   return false;
 }
 
+const RESTRICTED_NOTICE = "Las fichas restringidas no se copian ni se cortan: la copia perdería sus permisos.";
+
+const restrictedCount = (ids?: string[]): number => {
+  const wanted = new Set(ids ?? ws().selectedNodeIds);
+  return ws().nodes.filter((n) => wanted.has(n.id) && isRestrictedCard(n)).length;
+};
+
 /** Copia las fichas indicadas (o las seleccionadas). */
 export function copyCards(ids?: string[]): boolean {
+  const skipped = restrictedCount(ids);
   const count = ws().copySelectedCards({ ids, workspaceId: activeWorkspaceId() });
+  if (skipped > 0) toast({ message: RESTRICTED_NOTICE, tone: "error" });
   if (count === 0) return false;
   toast({ message: count === 1 ? "Ficha copiada" : `${count} fichas copiadas`, tone: "success" });
   return true;
@@ -34,7 +44,9 @@ export function copyCards(ids?: string[]): boolean {
 /** Corta las fichas indicadas (o las seleccionadas), con «Deshacer». */
 export function cutCards(ids?: string[]): boolean {
   if (!allowEdit()) return false;
+  const skipped = restrictedCount(ids);
   const removed = ws().cutSelectedCards({ ids, workspaceId: activeWorkspaceId() });
+  if (skipped > 0) toast({ message: RESTRICTED_NOTICE, tone: "error" });
   if (!removed) return false;
   const originWorkspace = activeWorkspaceId();
   toast({

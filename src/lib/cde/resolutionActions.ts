@@ -125,8 +125,7 @@ function applyMeta(nodeId: string, next: (meta: ResolutionMeta) => ResolutionMet
   if (!node || node.type !== "form-sheet-node" || !node.formSheetData.resolution) return null;
   const meta = next(node.formSheetData.resolution);
   if (meta === node.formSheetData.resolution) return meta;
-  patchFormSheet(nodeId, () => ({ resolution: meta, fields: resolutionFields(meta, titleOf) }));
-  return meta;
+  return patchFormSheet(nodeId, () => ({ resolution: meta, fields: resolutionFields(meta, titleOf) })) ? meta : null;
 }
 
 /** Rojo ⇄ Verde con registro de quién y cuándo. */

@@ -11,6 +11,7 @@
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 import type { OracleIssue } from "@/types/oracle";
 import { clipCleanly, MAX_TOTAL_CHARS, serializeNodeForContext } from "@/lib/canvas/contextGraph";
+import { isRestrictedCard, withoutRestricted } from "@/lib/access/cardAccess";
 
 /** Más de este número de caracteres cambiados cuenta como cambio importante. */
 export const TEXT_CHANGE_THRESHOLD = 15;
@@ -134,7 +135,7 @@ export function directNeighbors(
     const otherId = outgoing ? c.toNodeId : c.fromNodeId;
     if (otherId === nodeId) continue;
     const node = byId.get(otherId);
-    if (!node) continue;
+    if (!node || isRestrictedCard(node)) continue;
     const relation: ImpactRelation = outgoing ? "salida" : "entrada";
     const existing = out.get(otherId);
     if (existing) {
@@ -175,12 +176,13 @@ const ROLES_RE = /\b(roles?|responsables?|equipo|encargad[oa]s?)\b/i;
  * referencia para «a quién avisar». Todo cabe en el tope de 12 000 caracteres.
  */
 export function buildImpactRequest(
-  nodes: EngineeringNodeData[],
-  connections: NodeConnection[],
+  allNodes: EngineeringNodeData[],
+  allConnections: NodeConnection[],
   nodeId: string,
   before: string,
   after: string
 ): ImpactRequestBody | null {
+  const { nodes, connections } = withoutRestricted(allNodes, allConnections);
   const source = nodes.find((n) => n.id === nodeId);
   if (!source) return null;
   const neighbors = directNeighbors(nodes, connections, nodeId).slice(0, IMPACT_MAX_NEIGHBORS);

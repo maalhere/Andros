@@ -9,6 +9,7 @@ import { getUserAiKey } from "@/store/useAiProvidersStore";
 import { checkFreeQuota, recordFreeQuery } from "@/store/useAiQuotaStore";
 import type { EngineeringNodeData, FormulaSheetPayload } from "@/types/workspace";
 import { isNumericSource, numericFieldsOf } from "./formulaBinding";
+import { isRestrictedCard } from "@/lib/access/cardAccess";
 import {
   FORMULA_MAX_HINT_FIELDS,
   sanitizeFormulaSheet,
@@ -32,7 +33,7 @@ export class FormulaGenError extends Error {
 export function boardFieldHints(nodes: EngineeringNodeData[]): FormulaFieldHint[] {
   const out: FormulaFieldHint[] = [];
   for (const node of nodes) {
-    if (!isNumericSource(node)) continue;
+    if (!isNumericSource(node) || isRestrictedCard(node)) continue;
     for (const field of numericFieldsOf(node)) {
       const fieldKey = node.type === "form-sheet-node" ? field.fieldKey : field.matchKeys[0];
       if (!fieldKey || out.some((f) => f.fieldKey === fieldKey)) continue;

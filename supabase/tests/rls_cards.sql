@@ -1,0 +1,294 @@
+-- ============================================================================
+-- ANDROS — PRUEBAS DE RLS (permisos por ficha y Bloque 3)
+--
+-- Simula personas reales con `set local role` + `request.jwt.claims` y comprueba
+-- qué puede ver y hacer cada una. TODO ocurre dentro de una transacción que
+-- termina en ROLLBACK: no deja usuarios, espacios ni cambios.
+--
+-- Cómo usarlo (Supabase → SQL Editor → New query):
+--   · Con la sección ya aplicada: pega este archivo y pulsa Run.
+--   · ANTES de aplicarla (ensayo): pega primero `begin;`, después las secciones
+--     §24 en adelante de schema.sql y al final este archivo. El ROLLBACK del
+--     final también deshace el esquema, así que la base queda como estaba.
+-- Si algo falla, el editor muestra «RLS ✗ …» con el nombre de la prueba. Si todo
+-- va bien, la última consulta devuelve «todas las pruebas pasaron».
+-- ============================================================================
+begin;
+
+create schema rls_test;
+grant usage on schema rls_test to anon, authenticated, service_role;
+
+-- Actúa como una persona con sesión (hasta el siguiente cambio de rol).
+create function rls_test.login(uid uuid) returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', uid::text, true);
+  perform set_config('role', 'authenticated', true);
+end $$;
+
+create function rls_test.login_anon() returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', '{"role":"anon"}', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('role', 'anon', true);
+end $$;
+
+create function rls_test.login_service() returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('role', 'service_role', true);
+end $$;
+
+create function rls_test.ok(label text, condition boolean) returns void language plpgsql as $$
+begin
+  if condition is not true then
+    raise exception 'RLS ✗ %', label;
+  end if;
+end $$;
+
+-- La sentencia debe FALLAR (o no tocar ninguna fila).
+create function rls_test.denied(label text, statement text) returns void language plpgsql as $$
+declare
+  touched bigint;
+  failed boolean := false;
+begin
+  begin
+    execute statement;
+    get diagnostics touched = row_count;
+  exception when others then
+    failed := true;
+  end;
+  if not failed and touched > 0 then
+    raise exception 'RLS ✗ % (se permitió: % filas)', label, touched;
+  end if;
+end $$;
+
+-- La sentencia debe tocar al menos una fila.
+create function rls_test.allowed(label text, statement text) returns void language plpgsql as $$
+declare
+  touched bigint;
+begin
+  begin
+    execute statement;
+    get diagnostics touched = row_count;
+  exception when others then
+    raise exception 'RLS ✗ % (%)', label, sqlerrm;
+  end;
+  if touched < 1 then
+    raise exception 'RLS ✗ % (0 filas)', label;
+  end if;
+end $$;
+
+grant execute on all functions in schema rls_test to anon, authenticated, service_role;
+
+-- ----------------------------------------------------------------------------
+-- Personas y espacio de prueba
+-- ----------------------------------------------------------------------------
+insert into auth.users (id, email) values
+  ('a0000000-0000-4000-8000-000000000001', 'rls-dueno@example.invalid'),
+  ('a0000000-0000-4000-8000-000000000002', 'rls-editora@example.invalid'),
+  ('a0000000-0000-4000-8000-000000000003', 'rls-editor2@example.invalid'),
+  ('a0000000-0000-4000-8000-000000000004', 'rls-comentarista@example.invalid'),
+  ('a0000000-0000-4000-8000-000000000005', 'rls-lectora@example.invalid'),
+  ('a0000000-0000-4000-8000-000000000006', 'rls-ajeno@example.invalid');
+
+insert into public.workspaces (id, owner_id, name, public_share_enabled, public_share_token) values
+  ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001', 'RLS', true,
+   'rls_test_token_rls_test_token_0001');
+
+insert into public.workspace_members (workspace_id, user_id, role) values
+  ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002', 'editor'),
+  ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000003', 'editor'),
+  ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000004', 'commenter'),
+  ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000005', 'viewer');
+
+insert into public.workspace_nodes (workspace_id, id, owner_id, type, title, payload) values
+  ('b0000000-0000-4000-8000-000000000001', 'libre', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'Libre', '{"textBlocks":[]}'),
+  ('b0000000-0000-4000-8000-000000000001', 'secreta', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'Secreta', '{"textBlocks":[{"text":"sueldos"}]}'),
+  ('b0000000-0000-4000-8000-000000000001', 'archivo', 'a0000000-0000-4000-8000-000000000001', 'file-node', 'Contrato',
+   '{"storagePath":"a0000000-0000-4000-8000-000000000001/b0000000-0000-4000-8000-000000000001/otra-carpeta/contrato.pdf"}'),
+  ('b0000000-0000-4000-8000-000000000001', 'ficha', 'a0000000-0000-4000-8000-000000000001', 'form-sheet-node', 'Ficha',
+   '{"category":"General","fields":[
+      {"id":"f1","type":"text","label":"Nombre","fieldKey":"nombre","value":""},
+      {"id":"f2","type":"number","label":"Peso","fieldKey":"peso","value":null},
+      {"id":"f3","type":"select","label":"Estado","fieldKey":"estado","value":"","options":["Listo","Pendiente"]},
+      {"id":"f4","type":"photo","label":"Foto","fieldKey":"foto","value":null,"photos":[]},
+      {"id":"f5","type":"date","label":"Fecha","fieldKey":"fecha","value":""}],"attachments":[]}'),
+  ('b0000000-0000-4000-8000-000000000001', 'presupuesto', 'a0000000-0000-4000-8000-000000000001', 'budget-sheet-node', 'Presupuesto',
+   '{"columns":[{"label":"Concepto","format":"text","total":false},{"label":"Cant.","format":"number","total":false},{"label":"Total","format":"currency","total":true,"formula":"=B1*2+SI(A1=\"A1\";1;0)"}],
+     "gridCells":{"A1":{"raw":"Renta","computed":"Renta"},"B1":{"raw":"3","computed":"3"},"C1":{"raw":"=B1*2","computed":"6"}},"rows":8,"currency":"USD"}');
+
+insert into public.workspace_connections (workspace_id, id, owner_id, from_node_id, to_node_id, from_port, to_port, label) values
+  ('b0000000-0000-4000-8000-000000000001', 'cable', 'a0000000-0000-4000-8000-000000000001', 'libre', 'secreta', 'right', 'left', 'etiqueta secreta');
+insert into public.workspace_comments (workspace_id, node_id, author_id, body) values
+  ('b0000000-0000-4000-8000-000000000001', 'secreta', 'a0000000-0000-4000-8000-000000000001', 'hilo secreto');
+
+-- ----------------------------------------------------------------------------
+-- 1. Sin reglas: todo sigue como siempre (según el rol)
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.ok('editora ve las 5 fichas sin reglas', (select count(*) = 5 from public.workspace_nodes where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
+select rls_test.allowed('editora edita una ficha sin reglas', $$update public.workspace_nodes set title = 'Libre 2' where id = 'libre'$$);
+select rls_test.denied('editora NO cambia la visibilidad', $$update public.workspace_nodes set visibility = 'restricted' where id = 'libre'$$);
+select rls_test.denied('editora NO cambia el modo', $$update public.workspace_nodes set access_mode = 'view' where id = 'libre'$$);
+select rls_test.denied('editora NO crea fichas restringidas', $$insert into public.workspace_nodes (workspace_id, id, owner_id, type, visibility) values ('b0000000-0000-4000-8000-000000000001', 'x1', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'restricted')$$);
+select rls_test.denied('editora NO usa set_card_access', $$select public.set_card_access('b0000000-0000-4000-8000-000000000001', 'libre', 'space', 'view', '[]')$$);
+select rls_test.denied('editora NO escribe card_grants', $$insert into public.card_grants values ('b0000000-0000-4000-8000-000000000001', 'libre', 'a0000000-0000-4000-8000-000000000002', 'edit')$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.ok('lectora ve las fichas', (select count(*) = 5 from public.workspace_nodes where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
+select rls_test.denied('lectora NO edita', $$update public.workspace_nodes set title = 'x' where id = 'libre'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('ajeno no ve nada', (select count(*) = 0 from public.workspace_nodes where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
+
+-- ----------------------------------------------------------------------------
+-- 2. Ficha restringida: solo el dueño y quien tiene permiso
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('el dueño restringe y da permiso a la editora', (
+  select jsonb_array_length(public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role',
+    '[{"user_id":"a0000000-0000-4000-8000-000000000002","level":"view"},{"user_id":"a0000000-0000-4000-8000-000000000006","level":"edit"}]') -> 'grants') = 1));
+select rls_test.ok('un ajeno al espacio no puede recibir permiso', (select count(*) = 1 from public.card_grants where node_id = 'secreta'));
+select rls_test.ok('el dueño restringe el archivo', (select public.set_card_access('b0000000-0000-4000-8000-000000000001', 'archivo', 'restricted', 'role', '[]') is not null));
+select rls_test.ok('el dueño sigue viendo todo', (select count(*) = 5 from public.workspace_nodes where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
+
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.ok('editora con permiso «ver» ve la restringida', exists (select 1 from public.workspace_nodes where id = 'secreta'));
+select rls_test.ok('editora ve solo SU permiso', (select count(*) = 1 from public.card_grants));
+select rls_test.denied('editora con «ver» NO la edita', $$update public.workspace_nodes set title = 'hackeada' where id = 'secreta'$$);
+select rls_test.denied('editora con «ver» NO la mueve', $$update public.workspace_nodes set position_x = 99 where id = 'secreta'$$);
+select rls_test.denied('editora con «ver» NO la borra', $$delete from public.workspace_nodes where id = 'secreta'$$);
+select rls_test.denied('editora con «ver» NO la pisa con un upsert', $$insert into public.workspace_nodes (workspace_id, id, owner_id, type, title) values ('b0000000-0000-4000-8000-000000000001', 'secreta', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'x') on conflict (workspace_id, id) do update set title = excluded.title$$);
+select rls_test.denied('editora con «ver» NO comenta en ella', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'secreta', 'hola')$$);
+select rls_test.ok('editora con «ver» lee su hilo y su cable', (select count(*) = 1 from public.workspace_comments where node_id = 'secreta') and (select count(*) = 1 from public.workspace_connections where id = 'cable'));
+select rls_test.denied('editora NO se sube el permiso', $$update public.card_grants set level = 'edit' where node_id = 'secreta'$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('editor sin permiso NO ve la restringida', not exists (select 1 from public.workspace_nodes where id in ('secreta', 'archivo')));
+select rls_test.ok('ni su cable (ni la etiqueta)', not exists (select 1 from public.workspace_connections where id = 'cable'));
+select rls_test.ok('ni sus comentarios', not exists (select 1 from public.workspace_comments where node_id = 'secreta'));
+select rls_test.ok('ni sus permisos', not exists (select 1 from public.card_grants));
+select rls_test.denied('ni la edita a ciegas', $$update public.workspace_nodes set title = 'x' where id = 'secreta'$$);
+select rls_test.denied('ni la pisa con un upsert a ciegas', $$insert into public.workspace_nodes (workspace_id, id, owner_id, type, title) values ('b0000000-0000-4000-8000-000000000001', 'secreta', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'x') on conflict (workspace_id, id) do update set title = excluded.title$$);
+select rls_test.denied('ni la borra a ciegas', $$delete from public.workspace_nodes where id = 'secreta'$$);
+select rls_test.denied('ni tiende un cable hacia ella', $$insert into public.workspace_connections (workspace_id, id, owner_id, from_node_id, to_node_id, from_port, to_port) values ('b0000000-0000-4000-8000-000000000001', 'c2', 'a0000000-0000-4000-8000-000000000001', 'libre', 'secreta', 'right', 'left')$$);
+select rls_test.denied('ni comenta en ella', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'secreta', 'hola')$$);
+select rls_test.ok('ni lee su archivo del bucket por la ruta guardada', not public.can_read_workspace_file('a0000000-0000-4000-8000-000000000001/b0000000-0000-4000-8000-000000000001/otra-carpeta/contrato.pdf'));
+select rls_test.ok('ni por la carpeta de la ficha', not public.can_read_workspace_file('a0000000-0000-4000-8000-000000000001/b0000000-0000-4000-8000-000000000001/archivo/v1.pdf'));
+select rls_test.ok('los demás archivos del espacio sí', public.can_read_workspace_file('a0000000-0000-4000-8000-000000000001/b0000000-0000-4000-8000-000000000001/libre/plano.pdf'));
+select rls_test.ok('una ruta rara no rompe la función', not public.can_read_workspace_file('a/------------------------------------/b/c'));
+select rls_test.denied('la tabla de fichas restringidas borradas no se lee', $$select * from private.deleted_restricted_cards$$);
+
+select rls_test.login_anon();
+select rls_test.ok('Vista Invitado sin fichas restringidas', (
+  select jsonb_array_length(b -> 'nodes') = 3 and b::text not like '%secreta%' and b::text not like '%Contrato%' and b::text not like '%sueldos%'
+    and jsonb_array_length(b -> 'connections') = 0
+  from (select public.get_public_workspace('rls_test_token_rls_test_token_0001') b) t));
+select rls_test.denied('anon no lee nodos', $$select 1 from public.workspace_nodes$$);
+select rls_test.denied('anon no lee permisos', $$select 1 from public.card_grants$$);
+select rls_test.denied('anon no llena fichas', $$select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'ficha', '{"f1":"x"}')$$);
+
+-- El permiso se va con la persona.
+reset role;
+delete from public.workspace_members where user_id = 'a0000000-0000-4000-8000-000000000002';
+select rls_test.ok('al salir del espacio se borran sus permisos', not exists (select 1 from public.card_grants where user_id = 'a0000000-0000-4000-8000-000000000002'));
+insert into public.workspace_members (workspace_id, user_id, role) values ('b0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002', 'editor');
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.ok('al volver no recupera el acceso', not exists (select 1 from public.workspace_nodes where id = 'secreta'));
+
+-- ----------------------------------------------------------------------------
+-- 3. Solo ver · Solo comentar · Bloqueo del dueño · excepciones
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('modo «Solo comentar»', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'libre', 'space', 'comment', '[{"user_id":"a0000000-0000-4000-8000-000000000003","level":"edit"},{"user_id":"a0000000-0000-4000-8000-000000000005","level":"edit"}]') is not null);
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.denied('«Solo comentar»: la editora no edita', $$update public.workspace_nodes set title = 'x' where id = 'libre'$$);
+select rls_test.allowed('«Solo comentar»: la editora comenta', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'libre', 'ok')$$);
+select rls_test.denied('«Solo comentar»: la editora no borra', $$delete from public.workspace_nodes where id = 'libre'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.allowed('la excepción «editar» sí edita', $$update public.workspace_nodes set title = 'Por excepción' where id = 'libre'$$);
+select rls_test.denied('pero no borra una ficha con reglas', $$delete from public.workspace_nodes where id = 'libre'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.denied('una excepción nunca da más que el rol (Solo lectura)', $$update public.workspace_nodes set title = 'x' where id = 'libre'$$);
+select rls_test.denied('ni deja comentar a Solo lectura', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'libre', 'x')$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('modo «Solo ver»', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'libre', 'space', 'view', '[]') is not null);
+select rls_test.login('a0000000-0000-4000-8000-000000000004');
+select rls_test.denied('«Solo ver»: la comentarista no comenta', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'libre', 'x')$$);
+select rls_test.ok('«Solo ver»: la comentarista la ve', exists (select 1 from public.workspace_nodes where id = 'libre'));
+
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('modo «Bloqueo del dueño»', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'libre', 'space', 'owner', '[{"user_id":"a0000000-0000-4000-8000-000000000003","level":"edit"}]') is not null);
+select rls_test.allowed('el dueño sí edita su ficha bloqueada', $$update public.workspace_nodes set title = 'Bloqueada' where id = 'libre'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.denied('bloqueada: ni con excepción «editar»', $$update public.workspace_nodes set title = 'x' where id = 'libre'$$);
+select rls_test.allowed('bloqueada: se puede comentar', $$insert into public.workspace_comments (workspace_id, node_id, body) values ('b0000000-0000-4000-8000-000000000001', 'libre', 'ok')$$);
+
+-- ----------------------------------------------------------------------------
+-- 4. «Solo llenar contenido»
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.denied('«Solo llenar» no vale en un cuaderno', $$select public.set_card_access('b0000000-0000-4000-8000-000000000001', 'libre', 'space', 'fill', '[]')$$);
+select rls_test.ok('«Solo llenar» en Ficha y Presupuesto', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'ficha', 'space', 'fill', '[]') is not null
+  and public.set_card_access('b0000000-0000-4000-8000-000000000001', 'presupuesto', 'space', 'fill', '[]') is not null);
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.denied('llenar: no edita la estructura por la tabla', $$update public.workspace_nodes set payload = '{}' where id = 'ficha'$$);
+select rls_test.ok('llenar: aplica valores válidos y rechaza el resto', (
+  select (r -> 'applied') @> '["f1","f2","f3","f5"]' and jsonb_array_length(r -> 'applied') = 4
+     and (r -> 'rejected') @> '["f4","nuevo"]' and jsonb_array_length(r -> 'rejected') = 2
+  from (select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'ficha',
+    '{"f1":"Ana","f2":61.5,"f3":"Listo","f4":[{"src":"x"}],"f5":"2026-12-01","nuevo":"x"}') r) t));
+select rls_test.ok('llenar: solo cambió el valor', (
+  select payload #>> '{fields,0,value}' = 'Ana' and payload #>> '{fields,0,label}' = 'Nombre' and (payload #>> '{fields,1,value}')::numeric = 61.5
+     and jsonb_array_length(payload -> 'fields') = 5 and payload #> '{fields,3,photos}' = '[]'
+  from public.workspace_nodes where id = 'ficha'));
+select rls_test.ok('llenar: una opción que no existe, una fecha rara y un número en texto se rechazan', (
+  select jsonb_array_length(r -> 'applied') = 0 and jsonb_array_length(r -> 'rejected') = 3
+  from (select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'ficha', '{"f2":"61","f3":"Otro","f5":"ayer"}') r) t));
+select rls_test.ok('llenar: celdas sí; fórmulas propias, celdas con fórmula y fuera de rango no', (
+  select (r -> 'applied') @> '["A2","B1"]' and jsonb_array_length(r -> 'applied') = 2 and jsonb_array_length(r -> 'rejected') = 5
+  from (select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'presupuesto',
+    '{"A2":"Comida","B1":"5","B2":"=1+1","C1":"99","D1":"x","A9":"x","AA1":"x"}') r) t));
+select rls_test.ok('llenar: la fórmula automática de la columna entra en una fila nueva', (
+  select (r -> 'applied') @> '["C2"]' from (select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'presupuesto',
+    '{"C2":"=B2*2+SI(A2=\"A1\";1;0)"}') r) t));
+select rls_test.ok('llenar: y sale al vaciarla', (
+  select (r -> 'applied') @> '["C2"]' from (select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'presupuesto', '{"C2":""}') r) t));
+select rls_test.ok('llenar: y el presupuesto queda como debe', (select not (payload -> 'gridCells' ? 'C2') and payload #>> '{gridCells,B1,raw}' = '5' from public.workspace_nodes where id = 'presupuesto'));
+select rls_test.denied('llenar: otro tipo de ficha no', $$select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'libre', '{"a":"b"}')$$);
+select rls_test.denied('llenar: una ficha que no ve tampoco', $$select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'secreta', '{"a":"b"}')$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.denied('llenar: Solo lectura no', $$select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'ficha', '{"f1":"x"}')$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.denied('llenar: ajeno al espacio no', $$select public.fill_card_values('b0000000-0000-4000-8000-000000000001', 'ficha', '{"f1":"x"}')$$);
+
+-- ----------------------------------------------------------------------------
+-- 5. Borrar y deshacer una ficha restringida no la destapa
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.allowed('el dueño borra la restringida', $$delete from public.workspace_nodes where id = 'secreta'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('su hilo sigue oculto tras borrarla', not exists (select 1 from public.workspace_comments where node_id = 'secreta'));
+select rls_test.ok('y sus archivos también', not public.can_read_workspace_file('a0000000-0000-4000-8000-000000000001/b0000000-0000-4000-8000-000000000001/secreta/x.pdf'));
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('el dueño sí ve el hilo', exists (select 1 from public.workspace_comments where node_id = 'secreta'));
+select rls_test.allowed('deshacer: el dueño la recrea restringida', $$insert into public.workspace_nodes (workspace_id, id, owner_id, type, title, visibility) values ('b0000000-0000-4000-8000-000000000001', 'secreta', 'a0000000-0000-4000-8000-000000000001', 'sketch-note-node', 'Secreta', 'restricted')$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('sigue oculta para quien no tiene permiso', not exists (select 1 from public.workspace_nodes where id = 'secreta'));
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('volver a «Todo el equipo» borra las excepciones', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'space', 'role', '[{"user_id":"a0000000-0000-4000-8000-000000000003","level":"view"}]') is not null);
+select rls_test.ok('sin excepciones guardadas', not exists (select 1 from public.card_grants where node_id = 'secreta'));
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.allowed('y el editor vuelve a editarla', $$update public.workspace_nodes set title = 'Abierta' where id = 'secreta'$$);
+
+-- Borrar el espacio entero sigue funcionando (cascadas y disparadores).
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('se puede restringir otra vez', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role', '[]') is not null);
+select rls_test.allowed('el dueño borra el espacio completo', $$delete from public.workspaces where id = 'b0000000-0000-4000-8000-000000000001'$$);
+
+-- <<< FIN DE LAS PRUEBAS >>>
+reset role;
+rollback;
+
+select 'RLS ✓ todas las pruebas pasaron' as resultado;

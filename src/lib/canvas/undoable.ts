@@ -12,6 +12,8 @@ import {
 } from "@/store/useWorkspaceStore";
 import { toast } from "@/store/useToastStore";
 import { cardColorOf } from "@/lib/canvas/cardColors";
+import { canDeleteCard, canEditCard, hasRules } from "@/lib/access/cardAccess";
+import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
 import type { CardColorId, EngineeringNodeData } from "@/types/workspace";
 
 const ws = () => useWorkspaceStore.getState();
@@ -37,13 +39,20 @@ const offerUndo = (message: string, snapshot: CanvasSnapshot) =>
 export function deleteNodesWithUndo(ids: readonly string[]): void {
   const { nodes, connections } = ws();
   const gone = new Set(ids);
-  const removed = nodes.filter((n) => gone.has(n.id));
+  const wanted = nodes.filter((n) => gone.has(n.id));
+  // Con permisos propios solo las borra el dueño del espacio.
+  const removed = wanted.filter((n) => !hasRules(n.access) || canDeleteCard(n, currentWorkspaceRole()));
+  if (removed.length < wanted.length) {
+    toast({ message: "Las fichas con permisos propios solo las puede borrar el dueño del espacio.", tone: "error" });
+  }
   if (removed.length === 0) return;
+  gone.clear();
+  for (const node of removed) gone.add(node.id);
   const snapshot: CanvasSnapshot = {
     nodes: removed,
     connections: connections.filter((c) => gone.has(c.fromNodeId) || gone.has(c.toNodeId)),
   };
-  ws().removeNodes(ids, { keepFileUrl: true });
+  ws().removeNodes([...gone], { keepFileUrl: true });
   offerUndo(
     removed.length === 1
       ? `«${removed[0].title.slice(0, 40)}» eliminado.`
@@ -60,7 +69,9 @@ export function deleteNodeWithUndo(id: string): void {
 /** Cambia el color; en lote, «Deshacer» devuelve a cada ficha el suyo. */
 export function recolorWithUndo(ids: readonly string[], color: CardColorId | null): void {
   const wanted = new Set(ids);
-  const before = ws().nodes.filter((n) => wanted.has(n.id)).map((n) => ({ id: n.id, color: cardColorOf(n) }));
+  const before = ws()
+    .nodes.filter((n) => wanted.has(n.id) && (!hasRules(n.access) || canEditCard(n, currentWorkspaceRole())))
+    .map((n) => ({ id: n.id, color: cardColorOf(n) }));
   ws().setCardsColor(ids, color);
   if (before.length < 2) return;
   toast({
@@ -100,7 +111,9 @@ export function clearInkWithUndo(): number {
 export function removeOrphansWithUndo(): number {
   const { nodes, connections } = ws();
   const connected = new Set(connections.flatMap((c) => [c.fromNodeId, c.toNodeId]));
-  const orphans = nodes.filter((n) => !connected.has(n.id));
+  const orphans = nodes.filter(
+    (n) => !connected.has(n.id) && (!hasRules(n.access) || canDeleteCard(n, currentWorkspaceRole()))
+  );
   const count = ws().removeOrphanNodes({ keepFileUrl: true });
   if (count > 0) offerUndo(`${count} nodo(s) desconectado(s) eliminado(s).`, { nodes: orphans, connections: [] });
   return count;

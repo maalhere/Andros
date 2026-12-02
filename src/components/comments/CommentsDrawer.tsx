@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { primarySelectedId } from "@/lib/canvas/selection";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkspaceRole } from "@/lib/access/workspaceRole";
+import { canCommentCard } from "@/lib/access/cardAccess";
 import {
   ROLE_LABELS,
   canCreateComment,
@@ -107,7 +108,9 @@ const DrawerPanel: React.FC<{ reduced: boolean }> = ({ reduced }) => {
   );
   const openList = visible.filter((c) => !c.resolved);
   const resolvedList = visible.filter((c) => c.resolved);
-  const canWrite = canCreateComment(role) && status === "ready";
+  const focusNode = focusNodeId ? nodes.find((n) => n.id === focusNodeId) : undefined;
+  const cardAllows = !focusNode || canCommentCard(focusNode, role);
+  const canWrite = canCreateComment(role) && cardAllows && status === "ready";
 
   return (
     <>
@@ -228,7 +231,9 @@ const DrawerPanel: React.FC<{ reduced: boolean }> = ({ reduced }) => {
           user &&
           status === "ready" && (
             <p className="px-4 py-3 border-t border-andros-border text-[11px] text-andros-muted">
-              Con permiso de Solo lectura puedes leer los comentarios, pero no escribir.
+              {cardAllows
+                ? "Con permiso de Solo lectura puedes leer los comentarios, pero no escribir."
+                : "Esta ficha es «Solo ver»: puedes leer sus comentarios, pero no escribir."}
             </p>
           )
         )}

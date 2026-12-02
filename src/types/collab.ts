@@ -152,7 +152,9 @@ export interface NodeUpsertPayload {
   senderId: string;
   senderUserId: string;
   workspaceId: string;
-  node: EngineeringNodeData;
+  /** Ausente en fichas con permisos propios: solo viaja `id` y se relee de la nube. */
+  node?: EngineeringNodeData;
+  id?: string;
 }
 
 export interface NodeDeletePayload {

@@ -5,6 +5,7 @@
 //     tarjetas que no se copiaron.
 //   · CORTAR → el primer pegado en el MISMO espacio es un traslado: se
 //     recuperan los cables y las referencias que seguían vivas.
+//   · Una ficha restringida nunca entra: pegada sería una copia sin permisos.
 //   · Se guarda en memoria y en `sessionStorage` (solo esta pestaña) para poder
 //     pegar en otro espacio o tras recargar.
 // ============================================================================
@@ -17,6 +18,7 @@ import {
 } from "@/lib/cde/resolution";
 import { cardWidthOf } from "@/lib/canvas/cardSize";
 import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
+import { isRestrictedCard, withoutAccess } from "@/lib/access/cardAccess";
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 
 /** Copia profunda de una ficha tal como estaba al copiarla o cortarla. */
@@ -51,13 +53,21 @@ export function createClipboard(
   sourceWorkspaceId?: string
 ): CardClipboard | null {
   const wanted = new Set(ids);
-  const cards = nodes.filter((n) => wanted.has(n.id));
+  const cards = nodes.filter((n) => wanted.has(n.id) && !isRestrictedCard(n)).map(withoutAccess);
   if (cards.length === 0) return null;
   const found = new Set(cards.map((n) => n.id));
+  const restricted = new Set(nodes.filter(isRestrictedCard).map((n) => n.id));
   return {
     mode,
     cards: clone(cards),
-    connections: clone(connections.filter((c) => found.has(c.fromNodeId) || found.has(c.toNodeId))),
+    connections: clone(
+      connections.filter(
+        (c) =>
+          (found.has(c.fromNodeId) || found.has(c.toNodeId)) &&
+          !restricted.has(c.fromNodeId) &&
+          !restricted.has(c.toNodeId)
+      )
+    ),
     ...(sourceWorkspaceId ? { sourceWorkspaceId } : {}),
     pasteCount: 0,
   };
@@ -271,7 +281,9 @@ export function parseClipboard(raw: string | null): CardClipboard | null {
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as Partial<CardClipboard>;
-    const cards = Array.isArray(data.cards) ? data.cards.filter(isCard) : [];
+    const cards = Array.isArray(data.cards)
+      ? data.cards.filter((c) => isCard(c) && !isRestrictedCard(c)).map(withoutAccess)
+      : [];
     if (cards.length === 0) return null;
     for (const card of cards) {
       // Los enlaces `blob:` mueren al recargar la página.

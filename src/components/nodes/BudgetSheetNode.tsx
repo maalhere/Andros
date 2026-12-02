@@ -3,7 +3,7 @@
 import React, { useId, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Columns3, FilterX, Plus, Search, X } from "lucide-react";
 import { SheetCellInput } from "@/components/nodes/NodeEditors";
-import { useCanvasReadOnly } from "@/store/useCollabStore";
+import { useCardPermissions } from "@/lib/access/useCardPermissions";
 import { useBudgetView, useBudgetViewStore } from "@/store/useBudgetViewStore";
 import { BUDGET_TABLE_MAX_HEIGHT } from "@/store/useWorkspaceStore";
 import { BUDGET_MAX_COLUMNS, BUDGET_MAX_ROWS, evaluateCells } from "@/lib/canvas/sheet";
@@ -50,7 +50,9 @@ export const BudgetSheetNodeView: React.FC<{ node: BudgetSheetEngineeringNode; v
   node,
 }) => {
   const data = node.budgetSheetData;
-  const readOnly = useCanvasReadOnly();
+  const { readOnly, canFill } = useCardPermissions(node);
+  /** «Solo llenar»: se escriben datos, pero las fórmulas no se tocan. */
+  const fillOnly = canFill && readOnly;
   const view = useBudgetView(node.id);
   const setView = useBudgetViewStore((s) => s.setView);
   const resetView = useBudgetViewStore((s) => s.resetView);
@@ -310,6 +312,7 @@ export const BudgetSheetNodeView: React.FC<{ node: BudgetSheetEngineeringNode; v
                           cell={data.gridCells[address]}
                           display={formatBudgetCell(cells[address], column, data.currency)}
                           placeholder={empty && index === 0 ? "Nueva partida" : undefined}
+                          locked={!canFill || (fillOnly && Boolean(data.gridCells[address]?.raw.startsWith("=")))}
                         />
                       </td>
                     );
@@ -349,6 +352,12 @@ export const BudgetSheetNodeView: React.FC<{ node: BudgetSheetEngineeringNode; v
           )}
         </table>
       </div>
+
+      {fillOnly && (
+        <p className="text-[11px] text-andros-muted">
+          Puedes llenar los datos. Las columnas y las fórmulas solo las cambia quien edita la ficha.
+        </p>
+      )}
 
       {!readOnly && (
         <div className="flex items-center gap-2">

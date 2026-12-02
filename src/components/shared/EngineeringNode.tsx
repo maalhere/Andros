@@ -3,7 +3,8 @@
 import React from "react";
 import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
-import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
+import { useCollabStore } from "@/store/useCollabStore";
+import { useCardPermissions } from "@/lib/access/useCardPermissions";
 import { NodeCalendarButton, NodeCommentButton } from "@/components/nodes/NodeHeaderActions";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { celebrate } from "@/lib/effects/celebrate";
@@ -30,10 +31,12 @@ import {
   Wallet,
   X,
   MoreHorizontal,
+  Lock,
 } from "lucide-react";
 import {
   CalcLatexEngineeringNode,
   EngineeringNodeData,
+  NodeArchetype,
   PORT_POSITIONS,
   PortPosition,
   SketchNoteEngineeringNode,
@@ -119,6 +122,14 @@ const CodeLabNodeView = dynamic(
     ),
   }
 );
+
+/** Fichas que aplican sus permisos por dentro (leer, filtrar o llenar sigue activo). */
+const SELF_GUARDED_TYPES: ReadonlySet<NodeArchetype> = new Set<NodeArchetype>([
+  "form-sheet-node",
+  "formula-sheet-node",
+  "budget-sheet-node",
+  "calendar-node",
+]);
 
 interface EngineeringNodeProps {
   node: EngineeringNodeData;
@@ -443,8 +454,11 @@ export const EngineeringNode = React.memo(function EngineeringNode({
       ).length
   );
 
-  // Sala llena o rol Comentarista / Solo lectura: sin botón de borrar.
-  const readOnly = useCanvasReadOnly();
+  // Sala llena, rol sin edición o permisos propios de la ficha.
+  const { readOnly, canDelete, badge } = useCardPermissions(node);
+  // Sin edición, el cuerpo no recibe el puntero (igual que el lienzo en solo
+  // lectura), salvo en las fichas que ya distinguen qué se puede tocar.
+  const bodyLocked = badge !== null && readOnly && !SELF_GUARDED_TYPES.has(node.type);
 
   // Descuadre detectado tras un cambio en una tarjeta conectada.
   const hasAlert = useNodeAlertCount(node.id) > 0;
@@ -608,6 +622,16 @@ export const EngineeringNode = React.memo(function EngineeringNode({
           {/* Sprint 16: fechas → Google Calendar y comentarios (también en solo lectura) */}
           <NodeCalendarButton node={node} />
           <NodeCommentButton node={node} variant={variant} />
+          {badge && (
+            <span
+              role="img"
+              aria-label={`Permisos: ${badge}`}
+              title={badge}
+              className="pointer-events-auto flex items-center justify-center w-5 h-5 rounded text-andros-warning"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+          )}
           <span className="text-[10px] font-mono bg-andros-accent/10 text-andros-accent-ink px-1.5 py-0.5 rounded">
             {node.codeTag}
           </span>
@@ -620,13 +644,13 @@ export const EngineeringNode = React.memo(function EngineeringNode({
               useCardMenuStore.getState().openMenu({ x: r.left, y: r.bottom + 4, nodeId: node.id });
             }}
             className={`pointer-events-auto hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-primary hover:bg-andros-border/40 active:scale-[0.96] spring-micro ${quietControl}`}
-            title="Acciones: color, copiar, cortar, eliminar"
+            title="Acciones: color, permisos, copiar, cortar, eliminar"
             aria-label="Acciones de la ficha"
             aria-haspopup="menu"
           >
             <MoreHorizontal className="w-3.5 h-3.5" />
           </button>
-          {!readOnly && (
+          {canDelete && (
             <button
               type="button"
               onClick={(e) => {
@@ -657,7 +681,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
       )}
 
       {/* Cuerpo según el tipo de nodo */}
-      {renderBody()}
+      {bodyLocked ? <div className="pointer-events-none">{renderBody()}</div> : renderBody()}
 
       {/* Telemetría Tabular opcional */}
       {node.metrics && node.metrics.length > 0 && (

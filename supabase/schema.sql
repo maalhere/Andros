@@ -45,6 +45,9 @@
 --        firmado con service_role), user_plan(), workspace_live_cap() (3 / 6
 --        personas en vivo según el plan del dueño) y el trigger
 --        workspaces_enforce_plan_limit (máx. 2 espacios en Plan Básico).
+--  24. (Bloque 3) Permisos por ficha: sus politicas y funciones SUSTITUYEN a
+--        las de nodos, cables, comentarios, archivos y Vista Invitado de
+--        §4b, §5, §9 y §12. Ejecuta siempre el archivo completo.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
@@ -155,7 +158,8 @@ create table if not exists public.workspace_nodes (
                    type in (
                      'file-node', 'sketch-note-node', 'calc-latex-node',
                      'resource-link-node', 'code-lab-node', 'ai-chat-node',
-                     'form-sheet-node', 'formula-sheet-node'
+                     'form-sheet-node', 'formula-sheet-node',
+                     'budget-sheet-node', 'calendar-node'
                    )
                  ),
   title          text not null default '',
@@ -200,7 +204,8 @@ alter table public.workspace_nodes add constraint workspace_nodes_type_check
     type in (
       'file-node', 'sketch-note-node', 'calc-latex-node',
       'resource-link-node', 'code-lab-node', 'ai-chat-node',
-      'form-sheet-node', 'formula-sheet-node'
+      'form-sheet-node', 'formula-sheet-node',
+      'budget-sheet-node', 'calendar-node'
     )
   );
 
@@ -1861,3 +1866,654 @@ alter table public.workspace_nodes add constraint workspace_nodes_type_check
       'budget-sheet-node', 'calendar-node'
     )
   );
+
+-- ============================================================================
+-- 24. (Bloque 3 · feat/card-permissions) PERMISOS POR FICHA
+--     · workspace_nodes.visibility: 'space' (la ve todo el equipo) o
+--       'restricted' (solo el dueno y las personas con fila en card_grants).
+--     · workspace_nodes.access_mode: regla del equipo para esa ficha.
+--         role    segun el rol de cada persona (por defecto, sin reglas)
+--         edit    igual que 'role', pero con excepciones por persona
+--         fill    solo llenar contenido (Fichas y Presupuesto)
+--         comment solo comentar
+--         view    solo ver
+--         owner   bloqueo del dueno: nadie mas la cambia, sin excepciones
+--     · card_grants: nivel de una persona en una ficha (excepcion a la regla).
+--     · Un permiso de ficha SOLO restringe: nunca da mas que el rol del espacio.
+--     · Solo el dueno del espacio cambia permisos (set_card_access).
+--     · Quien no puede editar una ficha no puede moverla, borrarla ni cambiarla;
+--       «Solo llenar contenido» escribe valores con private.fill_card_values.
+--     · Fichas restringidas fuera de: nodos, cables, comentarios, archivos del
+--       bucket y Vista Invitado (get_public_workspace).
+--     Las politicas de nodos, cables y comentarios y las funciones
+--     can_read_workspace_file y get_public_workspace de esta seccion SUSTITUYEN
+--     a las de §4b, §5, §9 y §12: si reejecutas aquellas por separado, vuelve a
+--     ejecutar tambien esta seccion.
+--     Las funciones con SECURITY DEFINER viven en `private`, un esquema que la
+--     API no expone; en `public` solo hay envoltorios sin privilegios propios.
+--     Idempotente: se puede ejecutar varias veces sin perder datos.
+-- ============================================================================
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated, service_role;
+
+alter table public.workspace_nodes add column if not exists visibility text not null default 'space';
+alter table public.workspace_nodes add column if not exists access_mode text not null default 'role';
+alter table public.workspace_nodes drop constraint if exists workspace_nodes_visibility_check;
+alter table public.workspace_nodes add constraint workspace_nodes_visibility_check
+  check (visibility in ('space', 'restricted'));
+alter table public.workspace_nodes drop constraint if exists workspace_nodes_access_mode_check;
+alter table public.workspace_nodes add constraint workspace_nodes_access_mode_check
+  check (access_mode in ('role', 'edit', 'fill', 'comment', 'view', 'owner'));
+
+-- Excepciones por persona. Si la ficha se borra o la persona sale del espacio,
+-- su permiso se va con ella.
+create table if not exists public.card_grants (
+  workspace_id  uuid not null,
+  node_id       text not null,
+  user_id       uuid not null,
+  level         text not null check (level in ('view', 'comment', 'fill', 'edit')),
+  created_at    timestamptz not null default now(),
+  primary key (workspace_id, node_id, user_id),
+  foreign key (workspace_id, node_id)
+    references public.workspace_nodes (workspace_id, id) on delete cascade,
+  foreign key (workspace_id, user_id)
+    references public.workspace_members (workspace_id, user_id) on delete cascade
+);
+
+create index if not exists card_grants_user_idx on public.card_grants (workspace_id, user_id);
+
+-- Fichas restringidas que ya se borraron: sus comentarios y archivos siguen
+-- siendo solo del dueno (sin esto, al borrarla quedarian a la vista de todos).
+create table if not exists private.deleted_restricted_cards (
+  workspace_id  uuid not null references public.workspaces (id) on delete cascade,
+  node_id       text not null,
+  deleted_at    timestamptz not null default now(),
+  primary key (workspace_id, node_id)
+);
+revoke all on private.deleted_restricted_cards from public, anon, authenticated;
+
+create or replace function private.remember_restricted_card()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if old.visibility = 'restricted' then
+    -- Al borrar el espacio entero ya no hay fila de workspaces: no hace falta.
+    insert into private.deleted_restricted_cards (workspace_id, node_id)
+    select w.id, old.id from public.workspaces w where w.id = old.workspace_id
+    on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+revoke all on function private.remember_restricted_card() from public, anon, authenticated;
+
+drop trigger if exists workspace_nodes_remember_restricted on public.workspace_nodes;
+create trigger workspace_nodes_remember_restricted
+  after delete on public.workspace_nodes
+  for each row execute function private.remember_restricted_card();
+
+-- ----------------------------------------------------------------------------
+-- Nivel de quien llama en una ficha: 0 sin acceso · 1 ver · 2 comentar ·
+-- 3 llenar · 4 editar · 5 dueno. Espejo de src/lib/access/cardAccess.ts
+-- (lo comprueba npm run verify:permissions).
+-- ----------------------------------------------------------------------------
+create or replace function private.card_level_rank(level text)
+returns integer
+language sql
+immutable
+set search_path = ''
+as $$
+  select case level
+    when 'view' then 1 when 'comment' then 2 when 'fill' then 3 when 'edit' then 4
+  end;
+$$;
+
+create or replace function private.card_rank(ws uuid, node text, vis text, mode text)
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when r.base is null then 0
+    when r.base = 5 then 5
+    when vis = 'space' and mode = 'role' then r.base
+    when vis = 'restricted' and g.level is null then 0
+    when mode = 'owner' then least(r.base, 2, coalesce(private.card_level_rank(g.level), 2))
+    else least(r.base, coalesce(private.card_level_rank(g.level), private.card_level_rank(mode), 4))
+  end
+  from (
+    select case public.get_workspace_role(ws)
+      when 'owner' then 5 when 'editor' then 4 when 'commenter' then 2 when 'viewer' then 1
+    end as base
+  ) r
+  left join public.card_grants g
+    on g.workspace_id = ws and g.node_id = node and g.user_id = auth.uid();
+$$;
+
+-- Igual, a partir del id. Una ficha que ya no existe se trata como las demas
+-- (su hilo sigue visible), salvo que fuera restringida: entonces solo el dueno.
+create or replace function private.card_rank_by_id(ws uuid, node text)
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce(
+    (select private.card_rank(ws, n.id, n.visibility, n.access_mode)
+       from public.workspace_nodes n where n.workspace_id = ws and n.id = node),
+    case
+      when public.workspace_owner_id(ws) = auth.uid() then 5
+      when exists (select 1 from private.deleted_restricted_cards d
+                    where d.workspace_id = ws and d.node_id = node) then 0
+      else private.card_rank(ws, node, 'space', 'role')
+    end
+  );
+$$;
+
+revoke all on function private.card_level_rank(text) from public, anon;
+revoke all on function private.card_rank(uuid, text, text, text) from public, anon;
+revoke all on function private.card_rank_by_id(uuid, text) from public, anon;
+grant execute on function private.card_level_rank(text) to authenticated;
+grant execute on function private.card_rank(uuid, text, text, text) to authenticated;
+grant execute on function private.card_rank_by_id(uuid, text) to authenticated;
+
+-- Solo el dueno del espacio cambia quien ve o edita una ficha.
+create or replace function public.workspace_nodes_guard_access()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null or public.workspace_owner_id(new.workspace_id) = auth.uid() then
+    return new; -- SQL Editor / service role / dueno
+  end if;
+  if tg_op = 'INSERT' then
+    if new.visibility is distinct from 'space' or new.access_mode is distinct from 'role' then
+      raise exception 'Solo el dueño puede cambiar los permisos de una ficha.' using errcode = '42501';
+    end if;
+  elsif new.visibility is distinct from old.visibility
+     or new.access_mode is distinct from old.access_mode
+     or new.workspace_id is distinct from old.workspace_id
+     or new.id is distinct from old.id then
+    raise exception 'Solo el dueño puede cambiar los permisos de una ficha.' using errcode = '42501';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists workspace_nodes_guard_access on public.workspace_nodes;
+create trigger workspace_nodes_guard_access
+  before insert or update on public.workspace_nodes
+  for each row execute function public.workspace_nodes_guard_access();
+
+-- ----------------------------------------------------------------------------
+-- RLS
+-- ----------------------------------------------------------------------------
+alter table public.card_grants enable row level security;
+revoke all on public.card_grants from anon, authenticated;
+grant select on public.card_grants to authenticated;
+grant all on public.card_grants to service_role;
+
+-- Cada persona ve sus propias excepciones; el dueno, todas. Nadie escribe la
+-- tabla directamente: solo set_card_access.
+drop policy if exists "card_grants_select" on public.card_grants;
+create policy "card_grants_select" on public.card_grants
+  for select to authenticated
+  using (
+    user_id = (select auth.uid())
+    or public.workspace_owner_id(workspace_id) = (select auth.uid())
+  );
+
+drop policy if exists "nodes_select_member" on public.workspace_nodes;
+create policy "nodes_select_member" on public.workspace_nodes
+  for select to authenticated
+  using (private.card_rank(workspace_id, id, visibility, access_mode) >= 1);
+
+drop policy if exists "nodes_update_member" on public.workspace_nodes;
+create policy "nodes_update_member" on public.workspace_nodes
+  for update to authenticated
+  using (private.card_rank(workspace_id, id, visibility, access_mode) >= 4)
+  with check (
+    public.can_edit_workspace(workspace_id)
+    and private.card_rank(workspace_id, id, visibility, access_mode) >= 4
+    and owner_id = public.workspace_owner_id(workspace_id)
+  );
+
+-- Borrar: el dueno siempre; un editor, solo fichas sin reglas propias.
+drop policy if exists "nodes_delete_member" on public.workspace_nodes;
+create policy "nodes_delete_member" on public.workspace_nodes
+  for delete to authenticated
+  using (
+    public.workspace_owner_id(workspace_id) = (select auth.uid())
+    or (visibility = 'space' and access_mode = 'role' and public.can_edit_workspace(workspace_id))
+  );
+
+-- Un cable (y su etiqueta) solo existe para quien ve sus dos fichas.
+drop policy if exists "connections_select_member" on public.workspace_connections;
+create policy "connections_select_member" on public.workspace_connections
+  for select to authenticated
+  using (
+    private.card_rank_by_id(workspace_id, from_node_id) >= 1
+    and private.card_rank_by_id(workspace_id, to_node_id) >= 1
+  );
+
+drop policy if exists "connections_insert_member" on public.workspace_connections;
+create policy "connections_insert_member" on public.workspace_connections
+  for insert to authenticated
+  with check (
+    public.can_edit_workspace(workspace_id)
+    and owner_id = public.workspace_owner_id(workspace_id)
+    and private.card_rank_by_id(workspace_id, from_node_id) >= 1
+    and private.card_rank_by_id(workspace_id, to_node_id) >= 1
+  );
+
+drop policy if exists "connections_update_member" on public.workspace_connections;
+create policy "connections_update_member" on public.workspace_connections
+  for update to authenticated
+  using (
+    public.can_edit_workspace(workspace_id)
+    and private.card_rank_by_id(workspace_id, from_node_id) >= 1
+    and private.card_rank_by_id(workspace_id, to_node_id) >= 1
+  )
+  with check (
+    public.can_edit_workspace(workspace_id)
+    and owner_id = public.workspace_owner_id(workspace_id)
+    and private.card_rank_by_id(workspace_id, from_node_id) >= 1
+    and private.card_rank_by_id(workspace_id, to_node_id) >= 1
+  );
+
+drop policy if exists "connections_delete_member" on public.workspace_connections;
+create policy "connections_delete_member" on public.workspace_connections
+  for delete to authenticated
+  using (
+    public.can_edit_workspace(workspace_id)
+    and private.card_rank_by_id(workspace_id, from_node_id) >= 1
+    and private.card_rank_by_id(workspace_id, to_node_id) >= 1
+  );
+
+-- Comentarios: los de una ficha siguen los permisos de esa ficha.
+drop policy if exists "workspace_comments_select" on public.workspace_comments;
+create policy "workspace_comments_select" on public.workspace_comments
+  for select to authenticated
+  using (
+    public.is_workspace_member(workspace_id)
+    and (node_id is null or private.card_rank_by_id(workspace_id, node_id) >= 1)
+  );
+
+drop policy if exists "workspace_comments_insert" on public.workspace_comments;
+create policy "workspace_comments_insert" on public.workspace_comments
+  for insert to authenticated
+  with check (
+    public.can_comment_workspace(workspace_id)
+    and author_id = (select auth.uid())
+    and resolved = false
+    and (node_id is null or private.card_rank_by_id(workspace_id, node_id) >= 2)
+  );
+
+drop policy if exists "workspace_comments_update" on public.workspace_comments;
+create policy "workspace_comments_update" on public.workspace_comments
+  for update to authenticated
+  using (
+    (
+      public.can_edit_workspace(workspace_id)
+      or (author_id = (select auth.uid()) and public.is_workspace_member(workspace_id))
+    )
+    and (node_id is null or private.card_rank_by_id(workspace_id, node_id) >= 1)
+  )
+  with check (
+    (
+      public.can_edit_workspace(workspace_id)
+      or (author_id = (select auth.uid()) and public.is_workspace_member(workspace_id))
+    )
+    and (node_id is null or private.card_rank_by_id(workspace_id, node_id) >= 1)
+  );
+
+drop policy if exists "workspace_comments_delete" on public.workspace_comments;
+create policy "workspace_comments_delete" on public.workspace_comments
+  for delete to authenticated
+  using (
+    (
+      public.can_edit_workspace(workspace_id)
+      or (author_id = (select auth.uid()) and public.is_workspace_member(workspace_id))
+    )
+    and (node_id is null or private.card_rank_by_id(workspace_id, node_id) >= 1)
+  );
+
+-- Archivos del bucket: los de una ficha siguen los permisos de esa ficha.
+-- Ruta: <usuario>/<espacio>/<ficha>/<archivo>.
+create or replace function public.can_read_workspace_file(object_name text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  ws_text text := split_part(object_name, '/', 2);
+  ws uuid;
+begin
+  if ws_text !~ '^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$' then
+    return false;
+  end if;
+  ws := ws_text::uuid;
+  if not public.is_workspace_member(ws) then
+    return false;
+  end if;
+  return public.workspace_owner_id(ws) = auth.uid()
+    or not (
+      exists (
+        select 1 from private.deleted_restricted_cards d
+        where d.workspace_id = ws and d.node_id = split_part(object_name, '/', 3)
+          and not exists (select 1 from public.workspace_nodes n
+                           where n.workspace_id = ws and n.id = d.node_id)
+      )
+      or exists (
+        select 1 from public.workspace_nodes n
+        where n.workspace_id = ws
+          and n.visibility = 'restricted'
+          and (n.id = split_part(object_name, '/', 3)
+               or (n.type = 'file-node' and n.payload ->> 'storagePath' = object_name))
+          and private.card_rank(ws, n.id, n.visibility, n.access_mode) < 1
+      )
+    );
+end;
+$$;
+
+revoke execute on function public.can_read_workspace_file(text) from public, anon;
+grant execute on function public.can_read_workspace_file(text) to authenticated;
+
+-- Vista Invitado: igual que §9, sin fichas restringidas ni sus cables.
+create or replace function public.get_public_workspace(share_token text)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'name', w.name,
+    'updatedAt', w.updated_at,
+    'nodes', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'id', n.id,
+          'type', n.type,
+          'title', n.title,
+          'codeTag', n.code_tag,
+          'summary', n.summary,
+          'x', n.position_x,
+          'y', n.position_y,
+          'payload', case n.type
+            -- Archivos: solo nombre, tipo y medidas (nunca la ruta del bucket).
+            when 'file-node' then
+              n.payload - 'storagePath' - 'downloadUrl' - 'errorMessage' - 'checksum'
+            -- Chats IA: solo el resumen visible, nunca la conversación.
+            when 'ai-chat-node' then
+              jsonb_build_object('summary', n.payload -> 'summary')
+            else n.payload
+          end
+        )
+        order by n.sort_order desc
+      )
+      from public.workspace_nodes n
+      where n.workspace_id = w.id and n.visibility = 'space'
+    ), '[]'::jsonb),
+    'connections', coalesce((
+      select jsonb_agg(
+        jsonb_build_object('id', c.id, 'from', c.from_node_id, 'to', c.to_node_id, 'label', c.label)
+      )
+      from public.workspace_connections c
+      join public.workspace_nodes a
+        on a.workspace_id = c.workspace_id and a.id = c.from_node_id and a.visibility = 'space'
+      join public.workspace_nodes b
+        on b.workspace_id = c.workspace_id and b.id = c.to_node_id and b.visibility = 'space'
+      where c.workspace_id = w.id
+    ), '[]'::jsonb)
+  )
+  from public.workspaces w
+  where share_token ~ '^[A-Za-z0-9_-]{24,64}$'
+    and w.public_share_enabled
+    and w.public_share_token = share_token
+  limit 1;
+$$;
+
+revoke all on function public.get_public_workspace(text) from public;
+grant execute on function public.get_public_workspace(text) to anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- Cambiar los permisos de una ficha (solo el dueno, todo en una transaccion)
+--   grants: [{ "user_id": uuid, "level": "view|comment|fill|edit" }]
+-- ----------------------------------------------------------------------------
+create or replace function private.set_card_access(ws uuid, node text, vis text, mode text, grants jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  card record;
+  fillable boolean;
+begin
+  if auth.uid() is null or public.workspace_owner_id(ws) is distinct from auth.uid() then
+    raise exception 'Solo el dueño puede cambiar los permisos de una ficha.' using errcode = '42501';
+  end if;
+  if vis is null or vis not in ('space', 'restricted')
+     or mode is null or mode not in ('role', 'edit', 'fill', 'comment', 'view', 'owner') then
+    raise exception 'Permiso de ficha no válido.' using errcode = '22023';
+  end if;
+  if jsonb_typeof(coalesce(grants, '[]'::jsonb)) <> 'array' or jsonb_array_length(coalesce(grants, '[]'::jsonb)) > 100 then
+    raise exception 'Lista de personas no válida.' using errcode = '22023';
+  end if;
+
+  select n.type, n.payload ? 'resolution' as is_resolution into card
+    from public.workspace_nodes n where n.workspace_id = ws and n.id = node
+    for update;
+  if not found then
+    raise exception 'La ficha todavía no se guardó en la nube.' using errcode = 'P0002';
+  end if;
+  fillable := card.type = 'budget-sheet-node' or (card.type = 'form-sheet-node' and not card.is_resolution);
+  if not fillable and (mode = 'fill' or exists (
+    select 1 from jsonb_array_elements(coalesce(grants, '[]'::jsonb)) g where g ->> 'level' = 'fill'
+  )) then
+    raise exception 'Solo las Fichas y los Presupuestos admiten «Solo llenar contenido».' using errcode = '22023';
+  end if;
+
+  delete from public.card_grants c where c.workspace_id = ws and c.node_id = node;
+  if not (vis = 'space' and mode = 'role') then
+    insert into public.card_grants (workspace_id, node_id, user_id, level)
+    select distinct on (m.user_id) ws, node, m.user_id, g ->> 'level'
+      from jsonb_array_elements(coalesce(grants, '[]'::jsonb)) g
+      join public.workspace_members m
+        on m.workspace_id = ws and m.user_id::text = lower(g ->> 'user_id')
+     where g ->> 'level' in ('view', 'comment', 'fill', 'edit');
+  end if;
+  update public.workspace_nodes n
+     set visibility = vis, access_mode = mode
+   where n.workspace_id = ws and n.id = node
+     and (n.visibility is distinct from vis or n.access_mode is distinct from mode);
+
+  return jsonb_build_object(
+    'visibility', vis,
+    'mode', mode,
+    'grants', coalesce((
+      select jsonb_agg(jsonb_build_object('user_id', c.user_id, 'level', c.level))
+      from public.card_grants c where c.workspace_id = ws and c.node_id = node
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- «Solo llenar contenido»: escribe VALORES sin tocar la estructura de la ficha.
+--   Ficha:       { "<id del campo>": valor }   (las fotos no se llenan por aqui)
+--   Presupuesto: { "B3": "texto o numero" }    (sin formulas propias)
+-- Mezcla sobre la version mas reciente y devuelve lo aplicado y lo rechazado.
+-- ----------------------------------------------------------------------------
+-- Formula de columna (escrita para la fila 1) llevada a otra fila: espejo de
+-- shiftFormulaRow() en src/lib/canvas/sheet.ts.
+create or replace function private.shift_formula_row(formula text, target integer)
+returns text
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  parts text[];
+  i integer;
+  -- Referencias sueltas o en rango a la fila 1, fuera de los textos entre comillas.
+  pattern constant text := '(^|[^A-Za-z0-9_])([A-Za-z]{1,2})0*1(?![0-9A-Za-z_(])';
+begin
+  if formula is null or left(formula, 1) <> '=' then
+    return formula;
+  end if;
+  parts := string_to_array(formula, '"');
+  for i in 1 .. coalesce(array_length(parts, 1), 0) loop
+    if i % 2 = 1 then
+      parts[i] := regexp_replace(parts[i], pattern, '\1\2' || target::text, 'g');
+    end if;
+  end loop;
+  return array_to_string(parts, '"');
+end;
+$$;
+
+create or replace function private.fill_card_values(ws uuid, node text, vals jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  card record;
+  data jsonb;
+  entry record;
+  idx integer;
+  field jsonb;
+  kind text;
+  ok boolean;
+  col integer;
+  row_number integer;
+  current_raw text;
+  auto_raw text;
+  next_raw text;
+  applied text[] := '{}';
+  rejected text[] := '{}';
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para llenar esta ficha.' using errcode = '42501';
+  end if;
+  if vals is null or jsonb_typeof(vals) <> 'object' or octet_length(vals::text) > 200000 then
+    raise exception 'Contenido no válido.' using errcode = '22023';
+  end if;
+
+  select n.type, n.payload, n.visibility, n.access_mode into card
+    from public.workspace_nodes n where n.workspace_id = ws and n.id = node
+    for update;
+  if not found or private.card_rank(ws, node, card.visibility, card.access_mode) < 3 then
+    raise exception 'No puedes llenar esta ficha.' using errcode = '42501';
+  end if;
+  data := card.payload;
+
+  if card.type = 'form-sheet-node' and not (data ? 'resolution') and jsonb_typeof(data -> 'fields') = 'array' then
+    for entry in select key, value from jsonb_each(vals) loop
+      idx := null;
+      select t.ord - 1, t.f into idx, field
+        from jsonb_array_elements(data -> 'fields') with ordinality as t(f, ord)
+       where t.f ->> 'id' = entry.key
+       limit 1;
+      kind := field ->> 'type';
+      ok := idx is not null and case kind
+        when 'checkbox' then jsonb_typeof(entry.value) = 'boolean'
+        when 'number' then jsonb_typeof(entry.value) in ('number', 'null')
+        when 'date' then jsonb_typeof(entry.value) = 'string'
+          and (entry.value #>> '{}') ~ '^(\d{4}-\d{2}-\d{2})?$'
+        when 'select' then jsonb_typeof(entry.value) = 'string'
+          and ((entry.value #>> '{}') = '' or coalesce(field -> 'options', '[]'::jsonb) @> jsonb_build_array(entry.value))
+        when 'text' then jsonb_typeof(entry.value) = 'string' and char_length(entry.value #>> '{}') <= 4000
+        when 'textarea' then jsonb_typeof(entry.value) = 'string' and char_length(entry.value #>> '{}') <= 4000
+        else false
+      end;
+      if ok then
+        data := jsonb_set(data, array['fields', idx::text], (field - 'needsReview') || jsonb_build_object('value', entry.value));
+        applied := applied || entry.key;
+      else
+        rejected := rejected || entry.key;
+      end if;
+    end loop;
+
+  elsif card.type = 'budget-sheet-node' and jsonb_typeof(data -> 'columns') = 'array' then
+    if jsonb_typeof(data -> 'gridCells') is distinct from 'object' then
+      data := jsonb_set(data, '{gridCells}', '{}'::jsonb);
+    end if;
+    for entry in select key, value from jsonb_each(vals) loop
+      ok := entry.key ~ '^[A-Z][1-9][0-9]{0,2}$' and jsonb_typeof(entry.value) = 'string';
+      if ok then
+        col := ascii(left(entry.key, 1)) - 65;
+        row_number := substr(entry.key, 2)::integer;
+        next_raw := entry.value #>> '{}';
+        current_raw := coalesce(data -> 'gridCells' -> entry.key ->> 'raw', '');
+        auto_raw := private.shift_formula_row(data -> 'columns' -> col ->> 'formula', row_number);
+        ok := col < jsonb_array_length(data -> 'columns')
+          and row_number <= least(200, coalesce(nullif(data ->> 'rows', '')::numeric, 0))
+          and char_length(next_raw) <= 120
+          -- Una formula solo entra si es la propia de la columna en celda vacia…
+          and (left(next_raw, 1) <> '=' or (next_raw = auto_raw and current_raw in ('', next_raw)))
+          -- …y solo se quita si era la automatica (al vaciar una fila).
+          and (left(current_raw, 1) <> '=' or next_raw = current_raw or (next_raw = '' and current_raw = auto_raw));
+      end if;
+      if coalesce(ok, false) then
+        if btrim(next_raw) = '' then
+          data := data #- array['gridCells', entry.key];
+        else
+          -- `computed` es orientativo: cada cliente recalcula la hoja desde `raw`.
+          data := jsonb_set(data, array['gridCells', entry.key], jsonb_build_object('raw', next_raw, 'computed', next_raw));
+        end if;
+        applied := applied || entry.key;
+      else
+        rejected := rejected || entry.key;
+      end if;
+    end loop;
+  else
+    raise exception 'Solo las Fichas y los Presupuestos admiten «Solo llenar contenido».' using errcode = '22023';
+  end if;
+
+  if array_length(applied, 1) > 0 and data is distinct from card.payload then
+    update public.workspace_nodes n set payload = data
+     where n.workspace_id = ws and n.id = node;
+  end if;
+  return jsonb_build_object('applied', to_jsonb(applied), 'rejected', to_jsonb(rejected));
+end;
+$$;
+
+revoke all on function private.set_card_access(uuid, text, text, text, jsonb) from public, anon;
+revoke all on function private.shift_formula_row(text, integer) from public, anon;
+revoke all on function private.fill_card_values(uuid, text, jsonb) from public, anon;
+grant execute on function private.set_card_access(uuid, text, text, text, jsonb) to authenticated;
+grant execute on function private.shift_formula_row(text, integer) to authenticated;
+grant execute on function private.fill_card_values(uuid, text, jsonb) to authenticated;
+
+-- Puertas de la API (sin privilegios propios: toda la logica vive en private).
+create or replace function public.set_card_access(ws uuid, node text, vis text, mode text, grants jsonb)
+returns jsonb
+language sql
+volatile
+set search_path = ''
+as $$ select private.set_card_access(ws, node, vis, mode, grants); $$;
+
+create or replace function public.fill_card_values(ws uuid, node text, vals jsonb)
+returns jsonb
+language sql
+volatile
+set search_path = ''
+as $$ select private.fill_card_values(ws, node, vals); $$;
+
+revoke all on function public.set_card_access(uuid, text, text, text, jsonb) from public, anon;
+revoke all on function public.fill_card_values(uuid, text, jsonb) from public, anon;
+grant execute on function public.set_card_access(uuid, text, text, text, jsonb) to authenticated;
+grant execute on function public.fill_card_values(uuid, text, jsonb) to authenticated;
