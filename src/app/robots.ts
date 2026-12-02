@@ -6,8 +6,8 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: "*",
       allow: "/",
-      // Endpoints de servidor, retorno de OAuth y Vista Invitado (enlaces privados de solo lectura).
-      disallow: ["/api/", "/auth/", "/ver/"],
+      // Endpoints de servidor, retorno de OAuth, Vista Invitado y formularios (enlaces privados).
+      disallow: ["/api/", "/auth/", "/ver/", "/form/"],
     },
     sitemap: `${SITE_URL}/sitemap.xml`,
     host: SITE_URL,

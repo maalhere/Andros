@@ -46,6 +46,7 @@ import { UsernameSetupModal } from "@/components/social/UsernameSetupModal";
 import { FriendsModal } from "@/components/social/FriendsModal";
 import { ShareWorkspaceModal } from "@/components/social/ShareWorkspaceModal";
 import { CardPermissionsModal } from "@/components/social/CardPermissionsModal";
+import { ShareFormModal } from "@/components/forms/ShareFormModal";
 import { EmptyWorkspaceStarter } from "@/components/shared/EmptyWorkspaceStarter";
 import { UnifiedAlertsBar } from "@/components/cde/UnifiedAlertsBar";
 import { WorkspaceChatPanel } from "@/components/cde/WorkspaceChatPanel";
@@ -165,6 +166,7 @@ export default function AndrosWorkspacePage() {
       <FriendsModal />
       <ShareWorkspaceModal />
       <CardPermissionsModal />
+      <ShareFormModal />
       <CommentsDrawer />
       <ActivityPanel />
       <WorkspaceChatPanel />

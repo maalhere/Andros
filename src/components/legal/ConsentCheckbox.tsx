@@ -16,9 +16,11 @@ interface ConsentCheckboxProps {
   error?: string | null;
   /** id fijo para poder enfocar la casilla desde la validación del formulario. */
   id?: string;
+  /** Nombre del campo, si el formulario se envía como `FormData`. */
+  name?: string;
 }
 
-export const ConsentCheckbox: React.FC<ConsentCheckboxProps> = ({ checked, onChange, error, id: fixedId }) => {
+export const ConsentCheckbox: React.FC<ConsentCheckboxProps> = ({ checked, onChange, error, id: fixedId, name }) => {
   const generatedId = useId();
   const id = fixedId ?? generatedId;
   const errorId = `${id}-error`;
@@ -27,6 +29,7 @@ export const ConsentCheckbox: React.FC<ConsentCheckboxProps> = ({ checked, onCha
       <label htmlFor={id} className="flex items-start gap-2.5 min-h-[44px] md:min-h-0 py-1 text-[11px] leading-relaxed text-andros-primary cursor-pointer select-none">
         <input
           id={id}
+          name={name}
           type="checkbox"
           checked={checked}
           onChange={(e) => onChange(e.target.checked)}

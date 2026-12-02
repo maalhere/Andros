@@ -9,6 +9,7 @@ import {
   Camera,
   Check,
   CheckSquare,
+  ClipboardPen,
   ImagePlus,
   Loader2,
   Plus,
@@ -56,6 +57,10 @@ import { parseMentions } from "@/lib/cde/mentions";
 import { useMentionDirectory, useMyArea, useMyUserId } from "@/lib/cde/hooks";
 import { areaKey } from "@/lib/cde/areas";
 import { NodeFillButton, NodeReferencePicker, NodeReferenceToggle } from "@/components/forms/NodeFillControls";
+import { FormResponses } from "@/components/forms/FormResponses";
+import { useFormShareStore } from "@/store/useFormShareStore";
+import { useCloudStore } from "@/store/useCloudStore";
+import { useWorkspaceRole } from "@/lib/access/workspaceRole";
 
 /**
  * (Sprint 18) Menciones @Área / @usuario escritas en los campos de la ficha:
@@ -681,6 +686,10 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
 }) => {
   const data = node.formSheetData;
   const { readOnly, canFill } = useCardPermissions(node);
+  const inCloud = useCloudStore((s) => Boolean(s.user && s.workspaceId));
+  const role = useWorkspaceRole();
+  // Una ficha restringida solo la abre al público su dueño.
+  const canShareForm = inCloud && !readOnly && (!isRestrictedCard(node) || role === "owner");
   const [structure, setStructure] = useState(false);
   const presence = usePresenceHandlers(node.id);
 
@@ -841,6 +850,8 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
         </div>
       )}
 
+      {!readOnly && !structure && <FormResponses nodeId={node.id} />}
+
       {!readOnly && (
         <div data-no-drag className="flex flex-wrap gap-1.5">
           <button
@@ -864,6 +875,16 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
             <BookmarkPlus className="w-3.5 h-3.5 text-andros-accent-ink" aria-hidden="true" />
             Guardar como formato
           </button>
+          {canShareForm && !structure && data.fields.length > 0 && (
+            <button
+              type="button"
+              onClick={() => useFormShareStore.getState().openFor(node.id)}
+              className="min-h-11 md:min-h-8 px-3 rounded-xl border border-andros-border text-xs font-medium text-andros-primary hover:bg-andros-border/40 flex items-center gap-1.5 active:scale-[0.96] spring-micro"
+            >
+              <ClipboardPen className="w-3.5 h-3.5 text-andros-accent-ink" aria-hidden="true" />
+              Compartir formulario
+            </button>
+          )}
           {review > 0 && !structure && (
             <button
               type="button"

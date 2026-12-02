@@ -415,6 +415,124 @@ select rls_test.login('a0000000-0000-4000-8000-000000000001');
 select rls_test.ok('a su hora lo lee todo el equipo', exists (select 1 from public.workspace_chat_messages where body = 'sorpresa'));
 select rls_test.ok('y ya no hay próxima fecha', public.next_scheduled_at('b0000000-0000-4000-8000-000000000001') is null);
 
+-- ----------------------------------------------------------------------------
+-- 8. §27: formularios públicos (a64 = hash de prueba)
+-- ----------------------------------------------------------------------------
+reset role;
+insert into public.workspace_nodes (workspace_id, id, owner_id, type, title, payload) values
+  ('b0000000-0000-4000-8000-000000000001', 'form', 'a0000000-0000-4000-8000-000000000001', 'form-sheet-node', 'Inscripción',
+   '{"category":"General","fields":[
+      {"id":"f1","type":"text","label":"Nombre","fieldKey":"nombre","value":"VALOR INTERNO"},
+      {"id":"f2","type":"number","label":"Edad","fieldKey":"edad","value":99,"unit":"años"},
+      {"id":"f3","type":"select","label":"Turno","fieldKey":"turno","value":"","options":["Mañana","Tarde"]},
+      {"id":"f4","type":"checkbox","label":"Acepto","fieldKey":"acepto","value":false},
+      {"id":"f5","type":"photo","label":"Foto interna","fieldKey":"foto","value":null,"photos":[{"src":"data:image/png;base64,QUJD"}]}],"attachments":[]}');
+
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.denied('Solo lectura no crea enlaces', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, now() + interval '1 day', 5)$$, repeat('a', 64)));
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.denied('un token en claro no se acepta como hash', $$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', 'token-en-claro', now() + interval '1 day', 5)$$);
+select rls_test.denied('sin caducidad no', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, null, 5)$$, repeat('a', 64)));
+select rls_test.denied('a más de un año no', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, now() + interval '400 days', 5)$$, repeat('a', 64)));
+select rls_test.denied('sin máximo no', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, now() + interval '1 day', 0)$$, repeat('a', 64)));
+select rls_test.denied('un cuaderno no es un formulario', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'libre', %L, now() + interval '1 day', 5)$$, repeat('a', 64)));
+select rls_test.ok('la editora crea un enlace', public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', repeat('a', 64), now() + interval '1 day', 2) is not null);
+select rls_test.ok('y lo ve', (select count(*) = 1 from public.form_links where node_id = 'form'));
+select rls_test.denied('pero nadie lee el hash', $$select token_hash from public.form_links$$);
+select rls_test.denied('ni escribe la tabla', $$update public.form_links set max_submissions = 1000$$);
+select rls_test.denied('ni inventa respuestas', $$insert into public.form_submissions (workspace_id, node_id, answers) values ('b0000000-0000-4000-8000-000000000001', 'form', '[]')$$);
+select rls_test.denied('la sesión no lee formularios por token', format($$select public.read_form(%L)$$, repeat('a', 64)));
+select rls_test.denied('ni responde por la API', format($$select public.submit_form(%L, '{"f1":"x"}')$$, repeat('a', 64)));
+select rls_test.denied('ni por el esquema privado', format($$select private.submit_form(%L, '{"f1":"x"}')$$, repeat('a', 64)));
+
+select rls_test.login_anon();
+select rls_test.denied('anon no ve enlaces', $$select id from public.form_links$$);
+select rls_test.denied('anon no ve respuestas', $$select id from public.form_submissions$$);
+select rls_test.denied('anon no escribe respuestas', $$insert into public.form_submissions (workspace_id, node_id, answers) values ('b0000000-0000-4000-8000-000000000001', 'form', '[]')$$);
+select rls_test.denied('anon no lee formularios', format($$select public.read_form(%L)$$, repeat('a', 64)));
+select rls_test.denied('anon no responde', format($$select public.submit_form(%L, '{"f1":"x"}')$$, repeat('a', 64)));
+select rls_test.denied('anon no crea enlaces', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, now() + interval '1 day', 5)$$, repeat('b', 64)));
+
+select rls_test.login_service();
+select rls_test.ok('el servidor lee solo la estructura', (
+  select f ->> 'status' = 'open' and f ->> 'title' = 'Inscripción' and jsonb_array_length(f -> 'fields') = 4
+     and f::text not like '%VALOR INTERNO%' and f::text not like '%99%' and f::text not like '%Foto interna%' and f::text not like '%base64%'
+  from (select public.read_form(repeat('a', 64)) f) t));
+select rls_test.ok('un token desconocido no dice nada', public.read_form(repeat('f', 64)) is null and public.read_form('x') is null);
+select rls_test.ok('un envío vacío no cuenta', public.submit_form(repeat('a', 64), '{}') = 'invalid' and public.submit_form(repeat('a', 64), '{"f1":"  ","f4":false}') = 'invalid');
+select rls_test.ok('campos ajenos, fotos, opciones o tipos inventados no entran',
+  public.submit_form(repeat('a', 64), '{"f1":"Ana","otro":"x"}') = 'invalid'
+  and public.submit_form(repeat('a', 64), '{"f1":"Ana","f5":"x"}') = 'invalid'
+  and public.submit_form(repeat('a', 64), '{"f3":"Noche"}') = 'invalid'
+  and public.submit_form(repeat('a', 64), '{"f2":"12"}') = 'invalid'
+  and public.submit_form(repeat('a', 64), '{"f1":{"a":1}}') = 'invalid'
+  and public.submit_form(repeat('a', 64), '[]') = 'invalid');
+select rls_test.ok('un texto enorme tampoco', public.submit_form(repeat('a', 64), jsonb_build_object('f1', repeat('x', 4001))) = 'invalid');
+select rls_test.ok('nada de eso gastó cuota', (select submission_count = 0 from public.form_links where token_hash = repeat('a', 64)));
+select rls_test.ok('respuesta válida', public.submit_form(repeat('a', 64), '{"f1":"Ana","f2":31,"f3":"Tarde","f4":true}') = 'ok');
+select rls_test.ok('segunda respuesta', public.submit_form(repeat('a', 64), '{"f1":"Luis"}') = 'ok');
+select rls_test.ok('la tercera pasa del máximo', public.submit_form(repeat('a', 64), '{"f1":"Eva"}') = 'full');
+select rls_test.ok('y el formulario se muestra lleno', public.read_form(repeat('a', 64)) ->> 'status' = 'full');
+select rls_test.ok('contador y respuestas coinciden', (select submission_count = 2 from public.form_links where token_hash = repeat('a', 64)) and (select count(*) = 2 from public.form_submissions where node_id = 'form'));
+select rls_test.ok('la respuesta guarda la etiqueta de entonces y no toca la ficha', (
+  select answers @> '[{"id":"f1","label":"Nombre","value":"Ana"},{"id":"f2","unit":"años","value":31}]' and jsonb_array_length(answers) = 4
+  from public.form_submissions where answers @> '[{"value":"Ana"}]'));
+
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('otro editor ve las respuestas', (select count(*) = 2 from public.form_submissions where node_id = 'form'));
+select rls_test.denied('pero no las reescribe', $$update public.form_submissions set answers = '[]'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.ok('Solo lectura no las ve', not exists (select 1 from public.form_submissions) and not exists (select 1 from public.form_links));
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('un ajeno tampoco', not exists (select 1 from public.form_submissions));
+select rls_test.denied('un ajeno no revoca', $$update public.form_links set revoked_at = now()$$);
+
+-- Caducidad, revocación y pérdida de permiso.
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.ok('más enlaces', public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', repeat('b', 64), now() + interval '1 day', 5) is not null
+  and public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', repeat('c', 64), now() + interval '1 day', 5) is not null
+  and public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', repeat('d', 64), now() + interval '1 day', 5) is not null);
+reset role;
+update public.form_links set expires_at = now() - interval '1 second' where token_hash = repeat('b', 64);
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('un ajeno no revoca por la RPC', (select bool_and(not public.revoke_form_link(id)) is not false from public.form_links));
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+reset role;
+create table rls_test.ids as select id, token_hash from public.form_links;
+grant select on rls_test.ids to authenticated;
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('ni aunque adivine el id', not public.revoke_form_link((select id from rls_test.ids where token_hash = repeat('c', 64))));
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('otro editor sí lo revoca', public.revoke_form_link((select id from rls_test.ids where token_hash = repeat('c', 64))));
+select rls_test.login_service();
+select rls_test.ok('caducado', public.read_form(repeat('b', 64)) ->> 'status' = 'expired' and public.submit_form(repeat('b', 64), '{"f1":"x"}') = 'expired');
+select rls_test.ok('revocado: como si no existiera', public.read_form(repeat('c', 64)) is null and public.submit_form(repeat('c', 64), '{"f1":"x"}') = 'closed');
+select rls_test.ok('el último sigue vivo', public.read_form(repeat('d', 64)) ->> 'status' = 'open');
+
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('el dueño pasa la ficha a «Solo ver»', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'form', 'space', 'view', '[]') is not null);
+select rls_test.login_service();
+select rls_test.ok('el enlace de quien ya no edita deja de funcionar', public.read_form(repeat('d', 64)) is null and public.submit_form(repeat('d', 64), '{"f1":"x"}') = 'closed');
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('y quien ya no edita no ve las respuestas', not exists (select 1 from public.form_submissions));
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('el dueño restringe la ficha y crea su enlace', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'form', 'restricted', 'role', '[{"user_id":"a0000000-0000-4000-8000-000000000003","level":"edit"}]') is not null);
+select rls_test.ok('enlace del dueño', public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', repeat('e', 64), now() + interval '1 day', 5) is not null);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.denied('en una restringida solo el dueño crea enlaces', format($$select public.create_form_link('b0000000-0000-4000-8000-000000000001', 'form', %L, now() + interval '1 day', 5)$$, repeat('9', 64)));
+select rls_test.login_service();
+select rls_test.ok('el del dueño funciona', public.submit_form(repeat('e', 64), '{"f1":"Zoe"}') = 'ok');
+
+-- Borrar y deshacer la ficha conserva enlaces y respuestas.
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.allowed('el dueño borra la ficha', $$delete from public.workspace_nodes where id = 'form'$$);
+select rls_test.ok('las respuestas siguen', (select count(*) = 3 from public.form_submissions where node_id = 'form'));
+select rls_test.allowed('y puede borrarlas', $$delete from public.form_submissions where answers @> '[{"value":"Luis"}]'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.ok('tras borrar una restringida, nadie más las ve', not exists (select 1 from public.form_submissions));
+select rls_test.login_service();
+select rls_test.ok('sin ficha no hay formulario', public.read_form(repeat('e', 64)) is null and public.submit_form(repeat('e', 64), '{"f1":"x"}') = 'closed');
+
 -- Borrar el espacio entero sigue funcionando (cascadas y disparadores).
 select rls_test.login('a0000000-0000-4000-8000-000000000001');
 select rls_test.ok('se puede restringir otra vez', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role', '[]') is not null);

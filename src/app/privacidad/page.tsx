@@ -131,6 +131,28 @@ export default function PrivacidadPage() {
           enlace nuevo» invalida el anterior para siempre. Borrar el espacio también lo elimina.
         </li>
       </ul>
+      <h3>Formularios públicos</h3>
+      <ul>
+        <li>
+          <strong>Quién los crea</strong>: quien puede editar una ficha puede generar un enlace{" "}
+          <code>/form/…</code> para que otras personas respondan sus campos <strong>sin cuenta</strong>.
+          El enlace caduca, tiene un máximo de respuestas y se puede desactivar. Muestra el título y
+          los campos de la ficha, nunca sus datos, sus fotos ni el resto del espacio. No guardamos
+          el código del enlace, solo una huella (SHA-256) con la que no se puede reconstruir.
+        </li>
+        <li>
+          <strong>Qué se guarda al responder</strong>: lo que la persona escribe en los campos, la
+          hora de envío y con qué enlace llegó. No guardamos su dirección IP ni datos de su
+          dispositivo: la IP se usa un momento, en la memoria del servidor, para frenar envíos
+          masivos. Antes de enviar hay que aceptar estos textos con una casilla sin marcar.
+        </li>
+        <li>
+          <strong>Quién lo ve y cuánto dura</strong>: las respuestas solo las leen quienes pueden
+          editar esa ficha y se conservan hasta que alguna de esas personas las borra o se elimina el
+          espacio. Quien comparte el formulario decide qué pregunta y es responsable del uso que
+          haga de las respuestas; si respondiste uno y quieres que se borre, escríbele o escríbenos.
+        </li>
+      </ul>
       <h3>Librería de fichas y fotos adjuntas</h3>
       <ul>
         <li>

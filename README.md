@@ -128,6 +128,7 @@ npm run build          # compilación de producción (incluye verificación de t
 | `npm run verify:cde` | Menciones, alertas unificadas, fichas Rojo / Verde, arranque en 3 pasos y mensajes programados (SQL §26) |
 | `npm run verify:collab` | Sala en vivo, calendarios externos (incluye `verify:microsoft`) |
 | `npm run verify:export` | Exportación PDF / .docx / .pptx y resumen |
+| `npm run verify:forms` | Formularios públicos: validación, sello, campo trampa, token, enlaces, respuestas y SQL §27 |
 | `npm run verify:formulas` | Fórmulas LaTeX reactivas |
 | `npm run verify:permissions` | Permisos por ficha: niveles, «Solo llenar», fugas (IA, sala, portapapeles, calendario) y SQL §24 |
 | `npm run verify:printers` | Adaptadores de impresoras, guardián del puente, anti-SSRF y telemetría |

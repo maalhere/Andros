@@ -52,6 +52,8 @@
 --        workspace_nodes, 30 dias, sin imagenes base64).
 --  26. (Bloque 3) Mensajes programados: visible_at y next_scheduled_at().
 --        Sustituye la politica de lectura y el disparador de autor de §18.
+--  27. (Bloque 3) Formularios publicos: form_links (solo hash del token) y
+--        form_submissions; read_form y submit_form solo para service_role.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
@@ -2968,3 +2970,342 @@ revoke all on function private.next_scheduled_at(uuid) from public, anon;
 revoke all on function public.next_scheduled_at(uuid) from public, anon;
 grant execute on function private.next_scheduled_at(uuid) to authenticated;
 grant execute on function public.next_scheduled_at(uuid) to authenticated;
+
+-- ============================================================================
+-- 27. (Bloque 3 · feat/public-forms) FORMULARIOS PUBLICOS
+--     Enlace /form/<token> para que cualquier persona, sin cuenta, responda una
+--     Ficha (form-sheet-node).
+--     · form_links: el token (256 bits) se genera en el navegador de quien lo
+--       comparte y NUNCA llega a la base: solo su hash SHA-256. Caduca, tiene un
+--       maximo de respuestas y se puede revocar.
+--     · form_submissions: las respuestas. Tabla propia: guardar el lienzo no la
+--       toca, y borrar o deshacer la ficha tampoco. Sin IP ni datos del equipo.
+--     · anon y authenticated no leen formularios por token ni escriben
+--       respuestas: read_form y submit_form solo las ejecuta service_role, desde
+--       el servidor de Andros.
+--     · submit_form cuenta de forma atomica: nunca pasa del maximo.
+--     · El enlace deja de funcionar si quien lo creo ya no puede editar la ficha,
+--       si la ficha se borra o si pasa a ser restringida (salvo enlace del dueno).
+--     · Las respuestas solo las ven quienes pueden editar la ficha.
+--     Idempotente: se puede ejecutar varias veces sin perder datos.
+-- ============================================================================
+create table if not exists public.form_links (
+  id                uuid primary key default gen_random_uuid(),
+  workspace_id      uuid not null references public.workspaces (id) on delete cascade,
+  -- Sin FK a la ficha: «Deshacer» un borrado no pierde el enlace ni las respuestas.
+  node_id           text not null check (char_length(node_id) between 1 and 120),
+  created_by        uuid references auth.users (id) on delete set null,
+  token_hash        text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at        timestamptz not null,
+  max_submissions   integer not null check (max_submissions between 1 and 1000),
+  submission_count  integer not null default 0 check (submission_count >= 0 and submission_count <= max_submissions),
+  revoked_at        timestamptz,
+  created_at        timestamptz not null default now()
+);
+
+create index if not exists form_links_card_idx on public.form_links (workspace_id, node_id, created_at desc);
+
+create table if not exists public.form_submissions (
+  id            uuid primary key default gen_random_uuid(),
+  link_id       uuid references public.form_links (id) on delete set null,
+  workspace_id  uuid not null references public.workspaces (id) on delete cascade,
+  node_id       text not null,
+  -- [{ "id", "label", "type", "unit"?, "value" }]: con la etiqueta de entonces.
+  answers       jsonb not null check (jsonb_typeof(answers) = 'array' and octet_length(answers::text) <= 200000),
+  submitted_at  timestamptz not null default now()
+);
+
+create index if not exists form_submissions_card_idx
+  on public.form_submissions (workspace_id, node_id, submitted_at desc);
+
+alter table public.form_links enable row level security;
+alter table public.form_submissions enable row level security;
+
+-- El hash del token no se lee desde el navegador (tampoco el dueno).
+revoke all on public.form_links from anon, authenticated;
+grant select (
+  id, workspace_id, node_id, created_by, expires_at, max_submissions, submission_count, revoked_at, created_at
+) on public.form_links to authenticated;
+grant all on public.form_links to service_role;
+
+revoke all on public.form_submissions from anon, authenticated;
+grant select, delete on public.form_submissions to authenticated;
+grant all on public.form_submissions to service_role;
+
+drop policy if exists "form_links_select" on public.form_links;
+create policy "form_links_select" on public.form_links
+  for select to authenticated
+  using (private.card_rank_by_id(workspace_id, node_id) >= 4);
+
+drop policy if exists "form_submissions_select" on public.form_submissions;
+create policy "form_submissions_select" on public.form_submissions
+  for select to authenticated
+  using (private.card_rank_by_id(workspace_id, node_id) >= 4);
+
+drop policy if exists "form_submissions_delete" on public.form_submissions;
+create policy "form_submissions_delete" on public.form_submissions
+  for delete to authenticated
+  using (private.card_rank_by_id(workspace_id, node_id) >= 4);
+
+-- ----------------------------------------------------------------------------
+-- Crear y revocar (con la sesion de quien edita la ficha)
+-- ----------------------------------------------------------------------------
+create or replace function private.create_form_link(
+  ws uuid, node text, hash text, expires timestamptz, max_answers integer
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  card record;
+  new_id uuid;
+  my_rank integer;
+begin
+  select n.type, n.visibility, n.access_mode, n.payload ? 'resolution' as is_resolution into card
+    from public.workspace_nodes n where n.workspace_id = ws and n.id = node
+    for share;
+  if not found then
+    raise exception 'La ficha todavía no se guardó en la nube.' using errcode = 'P0002';
+  end if;
+  my_rank := private.card_rank(ws, node, card.visibility, card.access_mode);
+  if auth.uid() is null or my_rank < 4 then
+    raise exception 'No puedes compartir esta ficha como formulario.' using errcode = '42501';
+  end if;
+  if card.visibility = 'restricted' and my_rank < 5 then
+    raise exception 'Solo el dueño puede compartir una ficha restringida como formulario.' using errcode = '42501';
+  end if;
+  if card.type <> 'form-sheet-node' or card.is_resolution then
+    raise exception 'Solo las Fichas se comparten como formulario.' using errcode = '22023';
+  end if;
+  if hash is null or hash !~ '^[0-9a-f]{64}$' then
+    raise exception 'Token no válido.' using errcode = '22023';
+  end if;
+  if expires is null or expires < now() + interval '5 minutes' or expires > now() + interval '366 days' then
+    raise exception 'La caducidad va de 5 minutos a un año.' using errcode = '22023';
+  end if;
+  if max_answers is null or max_answers < 1 or max_answers > 1000 then
+    raise exception 'El máximo de respuestas va de 1 a 1000.' using errcode = '22023';
+  end if;
+  if (select count(*) from public.form_links l
+       where l.workspace_id = ws and l.node_id = node and l.revoked_at is null and l.expires_at > now()) >= 10 then
+    raise exception 'Esta ficha ya tiene 10 enlaces activos. Desactiva alguno.' using errcode = '22023';
+  end if;
+  insert into public.form_links (workspace_id, node_id, created_by, token_hash, expires_at, max_submissions)
+  values (ws, node, auth.uid(), hash, expires, max_answers)
+  returning id into new_id;
+  return new_id;
+end;
+$$;
+
+create or replace function private.revoke_form_link(link uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  update public.form_links l
+     set revoked_at = now()
+   where l.id = link and l.revoked_at is null and auth.uid() is not null
+     and private.card_rank_by_id(l.workspace_id, l.node_id) >= 4;
+  return found;
+end;
+$$;
+
+-- ----------------------------------------------------------------------------
+-- Leer y responder (SOLO service_role)
+-- ----------------------------------------------------------------------------
+-- Enlace vivo con su ficha: existe, sin revocar, y quien lo creo aun la edita.
+create or replace function private.live_form_link(hash text)
+returns table (
+  link_id uuid, ws uuid, node text, title text, fields jsonb,
+  expires_at timestamptz, max_submissions integer, submission_count integer
+)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select l.id, l.workspace_id, l.node_id, n.title,
+         case when jsonb_typeof(n.payload -> 'fields') = 'array' then n.payload -> 'fields' else '[]'::jsonb end,
+         l.expires_at, l.max_submissions, l.submission_count
+    from public.form_links l
+    join public.workspaces w on w.id = l.workspace_id
+    join public.workspace_nodes n on n.workspace_id = l.workspace_id and n.id = l.node_id
+    left join public.workspace_members m on m.workspace_id = w.id and m.user_id = l.created_by
+    left join public.card_grants g
+      on g.workspace_id = w.id and g.node_id = n.id and g.user_id = l.created_by
+   where l.token_hash = hash
+     and hash ~ '^[0-9a-f]{64}$'
+     and l.revoked_at is null
+     and n.type = 'form-sheet-node'
+     and not (n.payload ? 'resolution')
+     and (
+       w.owner_id = l.created_by
+       or (
+         m.role = 'editor'
+         and n.visibility = 'space'
+         and n.access_mode <> 'owner'
+         and coalesce(g.level, case when n.access_mode = 'role' then 'edit' else n.access_mode end) = 'edit'
+       )
+     );
+$$;
+
+-- Estructura publica del formulario: titulo y campos, NUNCA valores ni fotos.
+create or replace function private.read_form(hash text)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when f.expires_at <= now() then jsonb_build_object('status', 'expired')
+    when f.submission_count >= f.max_submissions then jsonb_build_object('status', 'full')
+    else jsonb_build_object(
+      'status', 'open',
+      'title', left(f.title, 200),
+      'fields', coalesce((
+        select jsonb_agg(
+          jsonb_strip_nulls(jsonb_build_object(
+            'id', e -> 'id', 'fieldKey', e -> 'fieldKey', 'label', e -> 'label', 'type', e -> 'type',
+            'unit', e -> 'unit', 'options', e -> 'options'
+          )) order by ord)
+        from jsonb_array_elements(f.fields) with ordinality as t(e, ord)
+        where e ->> 'type' in ('text', 'textarea', 'number', 'date', 'checkbox', 'select')
+      ), '[]'::jsonb)
+    )
+  end
+  from private.live_form_link(hash) f;
+$$;
+
+-- Guarda una respuesta. Devuelve 'ok', 'closed', 'expired', 'full' o 'invalid'.
+create or replace function private.submit_form(hash text, vals jsonb)
+returns text
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  form record;
+  field jsonb;
+  val jsonb;
+  kind text;
+  answers jsonb := '[]'::jsonb;
+  known integer := 0;
+  filled integer := 0;
+  ok boolean;
+begin
+  if vals is null or jsonb_typeof(vals) <> 'object' or octet_length(vals::text) > 100000 then
+    return 'invalid';
+  end if;
+  select * into form from private.live_form_link(hash);
+  if not found then
+    return 'closed';
+  end if;
+  if form.expires_at <= now() then
+    return 'expired';
+  end if;
+
+  for field in
+    select e from jsonb_array_elements(form.fields) with ordinality as t(e, ord)
+     where e ->> 'type' in ('text', 'textarea', 'number', 'date', 'checkbox', 'select')
+     order by ord
+  loop
+    kind := field ->> 'type';
+    val := vals -> (field ->> 'id');
+    if vals ? (field ->> 'id') then
+      known := known + 1;
+      ok := case kind
+        when 'checkbox' then jsonb_typeof(val) = 'boolean'
+        when 'number' then jsonb_typeof(val) in ('number', 'null')
+        when 'date' then jsonb_typeof(val) = 'string' and (val #>> '{}') ~ '^(\d{4}-\d{2}-\d{2})?$'
+        when 'select' then jsonb_typeof(val) = 'string'
+          and ((val #>> '{}') = '' or coalesce(field -> 'options', '[]'::jsonb) @> jsonb_build_array(val))
+        else jsonb_typeof(val) = 'string' and char_length(val #>> '{}') <= 4000
+      end;
+      if ok is not true then
+        return 'invalid';
+      end if;
+      if val not in ('null'::jsonb, 'false'::jsonb, '""'::jsonb) and btrim(val #>> '{}') <> '' then
+        filled := filled + 1;
+      end if;
+    end if;
+    answers := answers || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+      'id', field -> 'id', 'label', field -> 'label', 'type', kind, 'unit', field -> 'unit'
+    )) || jsonb_build_object('value', coalesce(val, 'null'::jsonb)));
+  end loop;
+  -- Claves que no son campos del formulario, o un envio vacio.
+  if known <> (select count(*) from jsonb_object_keys(vals)) or filled = 0 then
+    return 'invalid';
+  end if;
+
+  -- Cuota atomica: dos envios a la vez nunca pasan del maximo.
+  update public.form_links l
+     set submission_count = l.submission_count + 1
+   where l.id = form.link_id and l.revoked_at is null and l.expires_at > now()
+     and l.submission_count < l.max_submissions;
+  if not found then
+    return case
+      when exists (select 1 from public.form_links l where l.id = form.link_id and l.revoked_at is not null) then 'closed'
+      when exists (select 1 from public.form_links l where l.id = form.link_id and l.expires_at <= now()) then 'expired'
+      else 'full'
+    end;
+  end if;
+  insert into public.form_submissions (link_id, workspace_id, node_id, answers)
+  values (form.link_id, form.ws, form.node, answers);
+  return 'ok';
+end;
+$$;
+
+revoke all on function private.create_form_link(uuid, text, text, timestamptz, integer) from public, anon;
+revoke all on function private.revoke_form_link(uuid) from public, anon;
+grant execute on function private.create_form_link(uuid, text, text, timestamptz, integer) to authenticated;
+grant execute on function private.revoke_form_link(uuid) to authenticated;
+revoke all on function private.live_form_link(text) from public, anon, authenticated;
+revoke all on function private.read_form(text) from public, anon, authenticated;
+revoke all on function private.submit_form(text, jsonb) from public, anon, authenticated;
+grant execute on function private.read_form(text) to service_role;
+grant execute on function private.submit_form(text, jsonb) to service_role;
+
+-- Puertas de la API (sin privilegios propios: toda la logica vive en private).
+create or replace function public.create_form_link(
+  ws uuid, node text, hash text, expires timestamptz, max_answers integer
+)
+returns uuid
+language sql
+volatile
+set search_path = ''
+as $$ select private.create_form_link(ws, node, hash, expires, max_answers); $$;
+
+create or replace function public.revoke_form_link(link uuid)
+returns boolean
+language sql
+volatile
+set search_path = ''
+as $$ select private.revoke_form_link(link); $$;
+
+create or replace function public.read_form(hash text)
+returns jsonb
+language sql
+stable
+set search_path = ''
+as $$ select private.read_form(hash); $$;
+
+create or replace function public.submit_form(hash text, vals jsonb)
+returns text
+language sql
+volatile
+set search_path = ''
+as $$ select private.submit_form(hash, vals); $$;
+
+revoke all on function public.create_form_link(uuid, text, text, timestamptz, integer) from public, anon;
+revoke all on function public.revoke_form_link(uuid) from public, anon;
+grant execute on function public.create_form_link(uuid, text, text, timestamptz, integer) to authenticated;
+grant execute on function public.revoke_form_link(uuid) to authenticated;
+revoke all on function public.read_form(text) from public, anon, authenticated;
+revoke all on function public.submit_form(text, jsonb) from public, anon, authenticated;
+grant execute on function public.read_form(text) to service_role;
+grant execute on function public.submit_form(text, jsonb) to service_role;
