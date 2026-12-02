@@ -6,6 +6,7 @@ import {
   CanvasInkTip,
   CanvasStroke,
   AiChatPayload,
+  BudgetSheetPayload,
   CalcLatexPayload,
   CardColorId,
   ChecklistItem,
@@ -51,6 +52,9 @@ import {
 } from "@/lib/canvas/clipboard";
 
 import { withCardColor } from "@/lib/canvas/cardColors";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
+import { isNodeArchetype } from "@/lib/canvas/nodePayload";
+import { BUDGET_CODE_TAG, createBudgetPayload } from "@/lib/budget/budgetSheet";
 import { addToSelection, primarySelectedId, pruneSelection, toggleInSelection } from "@/lib/canvas/selection";
 
 export { createEmptyFormSheetPayload, createEmptyFormulaSheetPayload };
@@ -321,19 +325,7 @@ export function resolveNodeArchetype(
   type: NodeArchetype | LegacyNodeCategory | undefined
 ): NodeArchetype {
   if (!type) return "file-node";
-  if (
-    type === "file-node" ||
-    type === "sketch-note-node" ||
-    type === "calc-latex-node" ||
-    type === "resource-link-node" ||
-    type === "code-lab-node" ||
-    type === "ai-chat-node" ||
-    type === "form-sheet-node" ||
-    type === "formula-sheet-node"
-  ) {
-    return type;
-  }
-  return LEGACY_TYPE_MAP[type];
+  return isNodeArchetype(type) ? type : LEGACY_TYPE_MAP[type];
 }
 
 export const NODE_ARCHETYPE_LABELS: Record<NodeArchetype, string> = {
@@ -345,6 +337,7 @@ export const NODE_ARCHETYPE_LABELS: Record<NodeArchetype, string> = {
   "ai-chat-node": "Conversación IA",
   "form-sheet-node": "Ficha",
   "formula-sheet-node": "Fórmula",
+  "budget-sheet-node": "Presupuesto",
 };
 
 const DEFAULT_TITLES: Record<NodeArchetype, string> = {
@@ -356,6 +349,7 @@ const DEFAULT_TITLES: Record<NodeArchetype, string> = {
   "ai-chat-node": "Nodo IA",
   "form-sheet-node": "Nueva ficha",
   "formula-sheet-node": "Nueva fórmula",
+  "budget-sheet-node": "Presupuesto",
 };
 
 const DEFAULT_TAGS: Record<NodeArchetype, string> = {
@@ -367,6 +361,7 @@ const DEFAULT_TAGS: Record<NodeArchetype, string> = {
   "ai-chat-node": "AI-CHAT",
   "form-sheet-node": FORM_SHEET_CODE_TAG,
   "formula-sheet-node": FORMULA_SHEET_CODE_TAG,
+  "budget-sheet-node": BUDGET_CODE_TAG,
 };
 
 /** Título que recibe un nodo de archivo recién creado (aún sin archivo). */
@@ -468,6 +463,15 @@ export function resolveAutoPorts(
  */
 const AI_NODE_FOOTPRINT = { width: 340, height: 220 };
 const AI_NODE_MARGIN = 48;
+/** Alto que se reserva para una ficha ancha recién creada. */
+const WIDE_CARD_HEIGHT = 620;
+
+/** Huella de una ficha: la de siempre, salvo las que son más anchas (Presupuesto…). */
+function footprintOf(node: EngineeringNodeData): { w: number; h: number } {
+  const width = cardWidthOf(node.type);
+  if (width <= AI_NODE_FOOTPRINT.width) return { w: AI_NODE_FOOTPRINT.width, h: AI_NODE_FOOTPRINT.height };
+  return { w: width + 20, h: estimateNodeHeight(node) };
+}
 
 function rectsOverlap(
   a: { x: number; y: number; w: number; h: number },
@@ -487,9 +491,13 @@ function rectsOverlap(
  */
 function findFreeCanvasPosition(
   existingNodes: EngineeringNodeData[],
-  near?: { x: number; y: number }
+  near?: { x: number; y: number },
+  type?: NodeArchetype
 ): { x: number; y: number } {
   const origin = near ?? { x: 80, y: 120 };
+  const isWide = type !== undefined && cardWidthOf(type) > AI_NODE_FOOTPRINT.width;
+  const width = isWide ? cardWidthOf(type) + 20 : AI_NODE_FOOTPRINT.width;
+  const height = isWide ? WIDE_CARD_HEIGHT : AI_NODE_FOOTPRINT.height;
   const columns = 6;
   const step = {
     x: AI_NODE_FOOTPRINT.width + AI_NODE_MARGIN,
@@ -501,17 +509,10 @@ function findFreeCanvasPosition(
       const candidate = {
         x: origin.x + col * step.x,
         y: origin.y + ring * step.y,
-        w: AI_NODE_FOOTPRINT.width,
-        h: AI_NODE_FOOTPRINT.height,
+        w: width,
+        h: height,
       };
-      const collides = existingNodes.some((node) =>
-        rectsOverlap(candidate, {
-          x: node.position.x,
-          y: node.position.y,
-          w: AI_NODE_FOOTPRINT.width,
-          h: AI_NODE_FOOTPRINT.height,
-        })
-      );
+      const collides = existingNodes.some((node) => rectsOverlap(candidate, { ...node.position, ...footprintOf(node) }));
       if (!collides) return { x: candidate.x, y: candidate.y };
     }
   }
@@ -597,6 +598,13 @@ function buildNodeFromInput(
         ...createEmptyFormulaSheetPayload(),
         ...partial?.formulaSheetData,
       },
+    };
+  }
+  if (archetype === "budget-sheet-node") {
+    return {
+      ...base,
+      type: "budget-sheet-node",
+      budgetSheetData: { ...createBudgetPayload(), ...partial?.budgetSheetData },
     };
   }
   if (archetype === "ai-chat-node") {
@@ -767,8 +775,9 @@ export const SKETCH_TEXT_MAX_HEIGHT = 320;
 /** Alto máximo (px) de la lista de campos de una ficha en el lienzo (luego hay scroll). */
 export const FORM_FIELDS_MAX_HEIGHT = 520;
 
-/** Ancho real de un nodo en el lienzo (`w-80` en `EngineeringNode`). */
-const CANVAS_NODE_WIDTH = 320;
+/** Alto máximo (px) de la tabla de un presupuesto (luego hay scroll propio). */
+export const BUDGET_TABLE_MAX_HEIGHT = 420;
+
 /** Separación entre columnas/zonas: deja aire para leer los cables. */
 const ZONE_GUTTER = 150;
 /** Separación vertical entre nodos de una misma columna. */
@@ -804,6 +813,9 @@ function noteFullText(node: EngineeringNodeData): string {
     const data = node.formulaSheetData;
     return [data.description, data.resultLabel, ...data.variables.map((v) => v.label)].filter(Boolean).join("\n");
   }
+  if (node.type === "budget-sheet-node") {
+    return Object.values(node.budgetSheetData.gridCells).map((c) => c.raw).join("\n");
+  }
   return node.summary ?? "";
 }
 
@@ -816,6 +828,7 @@ function defaultHumanZone(node: EngineeringNodeData): HumanLayoutZone {
   if (node.type === "ai-chat-node") return 2;
   if (node.type === "form-sheet-node") return 2;
   if (node.type === "formula-sheet-node") return 3;
+  if (node.type === "budget-sheet-node") return 3;
   const header = `${node.title} ${node.codeTag}`;
   if (REFERENCE_PATTERN.test(header)) return 3;
   const text = noteFullText(node);
@@ -890,6 +903,9 @@ export function estimateNodeHeight(node: EngineeringNodeData): number {
     // KaTeX + tabla de variables + sustitución + resultado destacado.
     const variables = Array.isArray(node.formulaSheetData.variables) ? node.formulaSheetData.variables.length : 0;
     height += 72 + 28 + variables * 52 + 64 + 76 + 48;
+  } else if (node.type === "budget-sheet-node") {
+    // Barra de filtros + tabla (con scroll) + fila de totales + «Fila».
+    height += 52 + Math.min(36 + node.budgetSheetData.rows * 33 + 36, BUDGET_TABLE_MAX_HEIGHT) + 44;
   } else {
     // code-lab-node
     const data = node.codeLabData;
@@ -944,7 +960,7 @@ function computeHumanLayout(
     [3, zone3],
   ] as const) {
     columnX[zone] = x;
-    if (list.length > 0) x += CANVAS_NODE_WIDTH + ZONE_GUTTER;
+    if (list.length > 0) x += Math.max(...list.map((n) => cardWidthOf(n.type))) + ZONE_GUTTER;
   }
 
   const positions = new Map<string, { x: number; y: number }>();
@@ -1012,15 +1028,15 @@ function findSlotRightOf(
   anchor: EngineeringNodeData,
   newHeight: number
 ): { x: number; y: number } {
-  const x = anchor.position.x + CANVAS_NODE_WIDTH + ZONE_GUTTER;
+  const x = anchor.position.x + cardWidthOf(anchor.type) + ZONE_GUTTER;
   let y = anchor.position.y;
   for (let attempt = 0; attempt < 400; attempt += 1) {
-    const candidate = { x, y, w: CANVAS_NODE_WIDTH, h: newHeight };
+    const candidate = { x, y, w: cardWidthOf("sketch-note-node"), h: newHeight };
     const blocker = nodes.find((node) =>
       rectsOverlap(candidate, {
         x: node.position.x,
         y: node.position.y,
-        w: CANVAS_NODE_WIDTH,
+        w: cardWidthOf(node.type),
         h: estimateNodeHeight(node),
       })
     );
@@ -1512,6 +1528,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 ...(patch as Partial<FormulaSheetPayload>),
               },
             };
+          case "budget-sheet-node":
+            return {
+              ...node,
+              updatedAt: "Ahora mismo",
+              budgetSheetData: {
+                ...node.budgetSheetData,
+                ...(patch as Partial<BudgetSheetPayload>),
+              },
+            };
         }
       }),
     })),
@@ -1639,7 +1664,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   aiCreateNode: (partial) => {
     const id = nextUniqueId("node");
     set((state) => {
-      const position = partial?.position || findFreeCanvasPosition(state.nodes);
+      const position =
+        partial?.position || findFreeCanvasPosition(state.nodes, undefined, resolveNodeArchetype(partial?.type));
       const newNode = buildNodeFromInput(partial, id, position);
       return {
         nodes: [newNode, ...state.nodes],
@@ -1693,8 +1719,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (state.nodes.length === 0) return {};
       const columns = Math.max(1, Math.ceil(Math.sqrt(state.nodes.length)));
       const step = {
-        x: AI_NODE_FOOTPRINT.width + AI_NODE_MARGIN,
-        y: AI_NODE_FOOTPRINT.height + AI_NODE_MARGIN,
+        x: Math.max(...state.nodes.map((n) => footprintOf(n).w)) + AI_NODE_MARGIN,
+        y: Math.max(...state.nodes.map((n) => footprintOf(n).h)) + AI_NODE_MARGIN,
       };
       const origin = { x: 80, y: 120 };
 
@@ -1726,7 +1752,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
       const id = nextUniqueId("node");
       const position = findFreeCanvasPosition(state.nodes, {
-        x: selected.position.x + AI_NODE_FOOTPRINT.width + AI_NODE_MARGIN,
+        x: selected.position.x + footprintOf(selected).w + AI_NODE_MARGIN,
         y: selected.position.y,
       });
       const newNode: EngineeringNodeData = {

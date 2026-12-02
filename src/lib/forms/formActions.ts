@@ -14,6 +14,7 @@ import {
 import { toast } from "@/store/useToastStore";
 import { visibleSpawnPoint } from "@/lib/canvas/quickAdd";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
 import type {
   EngineeringNodeData,
   FormField,
@@ -265,7 +266,7 @@ export function freeSlotsForSheets(heights: number[]): { x: number; y: number }[
   const { nodes } = ws();
   const view = typeof window !== "undefined" ? visibleSpawnPoint() : { x: 80, y: 120 };
   const startX =
-    nodes.length === 0 ? view.x : Math.max(...nodes.map((n) => n.position.x + NODE_WIDTH)) + COLUMN_GAP;
+    nodes.length === 0 ? view.x : Math.max(...nodes.map((n) => n.position.x + cardWidthOf(n.type))) + COLUMN_GAP;
   const startY = nodes.length === 0 ? view.y : Math.max(80, view.y);
 
   const slots: { x: number; y: number }[] = [];

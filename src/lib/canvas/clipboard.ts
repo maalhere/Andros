@@ -15,6 +15,7 @@ import {
   nextResolutionCode,
   resolutionFields,
 } from "@/lib/cde/resolution";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
 import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 
@@ -36,7 +37,7 @@ export interface CardClipboard {
 export const PASTE_OFFSET = 32;
 export const CLIPBOARD_STORAGE_KEY = "andros.clipboard";
 
-const CARD_SIZE = { width: 320, height: 220 };
+const CARD_HEIGHT = 220;
 
 type Point = { x: number; y: number };
 
@@ -102,8 +103,8 @@ export function planPaste(input: PasteInput): PasteResult {
   if (at) {
     delta = { x: at.x - minX, y: at.y - minY };
   } else if (!sameWorkspace && viewCenter) {
-    const maxX = Math.max(...clipboard.cards.map((c) => c.position.x + CARD_SIZE.width));
-    const maxY = Math.max(...clipboard.cards.map((c) => c.position.y + CARD_SIZE.height));
+    const maxX = Math.max(...clipboard.cards.map((c) => c.position.x + cardWidthOf(c.type)));
+    const maxY = Math.max(...clipboard.cards.map((c) => c.position.y + CARD_HEIGHT));
     const step = PASTE_OFFSET * previousPastes;
     delta = {
       x: viewCenter.x - (minX + maxX) / 2 + step,

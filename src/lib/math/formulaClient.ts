@@ -8,7 +8,7 @@
 import { getUserAiKey } from "@/store/useAiProvidersStore";
 import { checkFreeQuota, recordFreeQuery } from "@/store/useAiQuotaStore";
 import type { EngineeringNodeData, FormulaSheetPayload } from "@/types/workspace";
-import { numericFieldsOf } from "./formulaBinding";
+import { isNumericSource, numericFieldsOf } from "./formulaBinding";
 import {
   FORMULA_MAX_HINT_FIELDS,
   sanitizeFormulaSheet,
@@ -32,7 +32,7 @@ export class FormulaGenError extends Error {
 export function boardFieldHints(nodes: EngineeringNodeData[]): FormulaFieldHint[] {
   const out: FormulaFieldHint[] = [];
   for (const node of nodes) {
-    if (node.type !== "form-sheet-node" && node.type !== "calc-latex-node") continue;
+    if (!isNumericSource(node)) continue;
     for (const field of numericFieldsOf(node)) {
       const fieldKey = node.type === "form-sheet-node" ? field.fieldKey : field.matchKeys[0];
       if (!fieldKey || out.some((f) => f.fieldKey === fieldKey)) continue;

@@ -5,6 +5,8 @@
 //   · Fichas (`form-sheet-node`): campos «Número» → `fieldKey` (p. ej. peso_kg).
 //   · Hojas de Cálculo (`calc-latex-node`): celdas numéricas con su etiqueta
 //     de la columna A (p. ej. B4 «Presupuesto total»).
+//   · Presupuestos (`budget-sheet-node`): sus totales automáticos (`total_E`) y
+//     cada monto por concepto (E3).
 //   · Otras Fichas de Fórmula (solo por cable QUE ENTRA): su resultado.
 // Cada variable se resuelve así:
 //   1. `sourceBinding` explícito → el valor en vivo de ese campo.
@@ -23,7 +25,8 @@ import type {
   NodeConnection,
 } from "@/types/workspace";
 import { toFieldKey } from "@/lib/forms/formSchema";
-import { SHEET_COLUMN_LETTERS, parseLooseNumber, sheetNumericValues } from "@/lib/canvas/sheet";
+import { budgetTotals, columnLetter, mainTotalColumn } from "@/lib/budget/budgetSheet";
+import { SHEET_COLUMN_LETTERS, evaluateCells, parseLooseNumber, sheetNumericValues } from "@/lib/canvas/sheet";
 import {
   compileFormula,
   evaluateCompiled,
@@ -187,6 +190,49 @@ function sheetFields(node: Extract<EngineeringNodeData, { type: "calc-latex-node
   return out.slice(0, MAX_SHEET_FIELDS);
 }
 
+function budgetFields(node: Extract<EngineeringNodeData, { type: "budget-sheet-node" }>): NumericSourceField[] {
+  const data = node.budgetSheetData;
+  const cells = evaluateCells(data.gridCells);
+  const base = { nodeId: node.id, nodeTitle: node.title, kind: "sheet" as const };
+  const main = mainTotalColumn(data);
+  const unitOf = (index: number) => (data.columns[index].format === "currency" ? { unit: data.currency } : {});
+
+  const out: NumericSourceField[] = [];
+  budgetTotals(data, undefined, cells).forEach((total, i) => {
+    if (!total) return;
+    const key = toFieldKey(data.columns[i].label);
+    out.push({
+      ...base,
+      fieldKey: `total_${columnLetter(i)}`,
+      label: `Total · ${data.columns[i].label}`,
+      ...unitOf(i),
+      value: total.value,
+      matchKeys: uniq([
+        `total_${key}`,
+        ...(i === main ? ["total", "presupuesto", "presupuesto_total", toFieldKey(node.title)] : []),
+      ]),
+    });
+  });
+  for (let row = 1; row <= data.rows && out.length < MAX_SHEET_FIELDS; row += 1) {
+    const concept = data.gridCells[`A${row}`]?.computed.trim();
+    if (!concept) continue;
+    data.columns.forEach((column, i) => {
+      const cell = cells[`${columnLetter(i)}${row}`];
+      if (i === 0 || column.format === "text" || typeof cell?.value !== "number" || cell.error) return;
+      const key = toFieldKey(concept);
+      out.push({
+        ...base,
+        fieldKey: `${columnLetter(i)}${row}`,
+        label: `${concept} · ${column.label}`,
+        ...unitOf(i),
+        value: cell.value,
+        matchKeys: uniq([`${key}_${toFieldKey(column.label)}`, ...(i === main ? [key] : [])]),
+      });
+    });
+  }
+  return out.slice(0, MAX_SHEET_FIELDS);
+}
+
 /** Números que una tarjeta puede prestar (vacío si no es ficha, hoja ni fórmula). */
 export function numericFieldsOf(
   node: EngineeringNodeData,
@@ -195,6 +241,7 @@ export function numericFieldsOf(
 ): NumericSourceField[] {
   if (node.type === "form-sheet-node") return formFields(node);
   if (node.type === "calc-latex-node") return sheetFields(node);
+  if (node.type === "budget-sheet-node") return budgetFields(node);
   if (node.type === "formula-sheet-node") {
     const data = node.formulaSheetData;
     const value =
@@ -215,6 +262,11 @@ export function numericFieldsOf(
     ];
   }
   return [];
+}
+
+/** Tarjetas de datos (fichas, hojas y presupuestos) que pueden alimentar a una fórmula. */
+export function isNumericSource(node: EngineeringNodeData): boolean {
+  return node.type === "form-sheet-node" || node.type === "calc-latex-node" || node.type === "budget-sheet-node";
 }
 
 /**
@@ -239,7 +291,7 @@ export function formulaSourceNodes(graph: FormulaGraph, formulaId: string): Engi
   for (const c of graph.connections) {
     if (c.fromNodeId === formulaId && !seen.has(c.toNodeId)) {
       const n = byId.get(c.toNodeId);
-      if (n && (n.type === "form-sheet-node" || n.type === "calc-latex-node")) {
+      if (n && isNumericSource(n)) {
         seen.add(n.id);
         reversed.push(n);
       }

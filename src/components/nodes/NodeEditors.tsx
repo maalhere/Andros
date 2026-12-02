@@ -3,9 +3,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Pencil } from "lucide-react";
 import { useWorkspaceStore, parseAiTextContent, textBlocksToHtml } from "@/store/useWorkspaceStore";
-import { useCollabStore } from "@/store/useCollabStore";
+import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
 import { noteDataToText } from "@/lib/templates/blueprint";
 import { SHEET_MAX_COLUMNS, SHEET_MAX_ROWS, SHEET_COLUMN_LETTERS, setSheetCell } from "@/lib/canvas/sheet";
+import { setBudgetCell } from "@/lib/budget/budgetSheet";
 import { commitWithImpact, snapshotOf } from "@/lib/canvas/impactClient";
 import type { CalcLatexPayload, SketchNotePayload } from "@/types/workspace";
 
@@ -180,9 +181,15 @@ export const NoteTextEditor: React.FC<{ nodeId: string; data: SketchNotePayload 
 function writeSheetCell(nodeId: string, address: string, text: string): boolean {
   const store = useWorkspaceStore.getState();
   const node = store.nodes.find((n) => n.id === nodeId);
-  if (node?.type !== "calc-latex-node") return false;
-  store.updateNodePayload(nodeId, { gridCells: setSheetCell(node.calcLatexData.gridCells, address, text) });
-  return true;
+  if (node?.type === "calc-latex-node") {
+    store.updateNodePayload(nodeId, { gridCells: setSheetCell(node.calcLatexData.gridCells, address, text) });
+    return true;
+  }
+  if (node?.type === "budget-sheet-node") {
+    store.updateNodePayload(nodeId, { gridCells: setBudgetCell(node.budgetSheetData, address, text) });
+    return true;
+  }
+  return false;
 }
 
 interface CellSession {
@@ -194,7 +201,8 @@ interface CellSession {
   cancelled: boolean;
 }
 
-const SheetCellInput: React.FC<{
+/** Celda editable de «Cálculo» y «Presupuesto». */
+export const SheetCellInput: React.FC<{
   nodeId: string;
   address: string;
   label: string;
@@ -202,9 +210,15 @@ const SheetCellInput: React.FC<{
   isHeader: boolean;
   cell: CalcLatexPayload["gridCells"][string] | undefined;
   placeholder?: string;
-}> = ({ nodeId, address, label, numeric, isHeader, cell, placeholder }) => {
+  /** Texto en reposo (formato de moneda…); al editar se ve lo que se escribió. */
+  display?: string;
+}> = ({ nodeId, address, label, numeric, isHeader, cell, placeholder, display }) => {
   const [draft, setDraft] = useState<string | null>(null);
   const session = useRef<CellSession | null>(null);
+  // Sala llena o rol sin edición: la celda se lee y se copia, pero no se escribe.
+  const locked = useCanvasReadOnly();
+  /** Primer clic: el ratón quitaría la selección y lo escrito se mezclaría con el valor anterior. */
+  const selectOnMouseUp = useRef(false);
   const live = useLiveSync();
   useEditingPresence(nodeId, draft !== null);
 
@@ -231,12 +245,20 @@ const SheetCellInput: React.FC<{
       inputMode={numeric ? "decimal" : "text"}
       aria-label={label}
       title={isFormula ? cell?.raw : undefined}
-      value={draft ?? cell?.computed ?? ""}
+      value={draft ?? display ?? cell?.computed ?? ""}
       placeholder={placeholder}
+      readOnly={locked}
       onFocus={(e) => {
+        if (locked) return;
         const originalRaw = cell?.raw ?? "";
         session.current = { before: snapshotOf(nodeId), originalRaw, dirty: false, cancelled: false };
         setDraft(originalRaw);
+        e.currentTarget.select();
+        selectOnMouseUp.current = true;
+      }}
+      onMouseUp={(e) => {
+        if (!selectOnMouseUp.current) return;
+        selectOnMouseUp.current = false;
         e.currentTarget.select();
       }}
       onChange={(e) => {

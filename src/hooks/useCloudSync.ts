@@ -33,6 +33,7 @@ import {
 } from "@/store/useWorkspaceStore";
 import { clipboardStoragePaths } from "@/lib/canvas/clipboard";
 import { cardAppearance } from "@/lib/canvas/cardColors";
+import { LARGE_CARD_TYPES } from "@/lib/canvas/selection";
 import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { useLandingStore } from "@/store/useLandingStore";
 import { useToastStore } from "@/store/useToastStore";
@@ -64,6 +65,7 @@ import type {
 import type { CanvasStroke } from "@/types/workspace";
 import { sanitizeFormSheet } from "@/lib/forms/formSchema";
 import { sanitizeFormulaSheet } from "@/lib/math/formulaSchema";
+import { sanitizeBudgetSheet } from "@/lib/budget/budgetSheet";
 import { guardSpaceCreation } from "@/lib/billing/entitlements";
 
 const SAVE_DEBOUNCE_MS = 1200;
@@ -162,6 +164,10 @@ const FORM_NODE_SETUP_HINT =
 const FORMULA_NODE_SETUP_HINT =
   "La base de datos todavía no acepta Fichas de Fórmula. Ejecuta de nuevo supabase/schema.sql en el SQL Editor de Supabase (añade \"formula-sheet-node\" a los tipos permitidos); mientras tanto, tus fórmulas siguen en este dispositivo";
 
+/** Postgres 23514: falta la sección 23 de schema.sql. */
+const LARGE_CARD_SETUP_HINT =
+  "La base de datos todavía no acepta Presupuestos ni Calendarios. Ejecuta la sección 23 de supabase/schema.sql en el SQL Editor de Supabase; mientras tanto, esas fichas siguen en este dispositivo";
+
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Ficha → fila de `workspace_nodes` (exportada para scripts/verify-selection.ts). */
@@ -186,7 +192,9 @@ export function nodeToRow(
                 ? node.formSheetData
                 : node.type === "formula-sheet-node"
                   ? node.formulaSheetData
-                  : node.codeLabData;
+                  : node.type === "budget-sheet-node"
+                    ? node.budgetSheetData
+                    : node.codeLabData;
 
   return {
     workspace_id: workspaceId,
@@ -279,6 +287,12 @@ export function rowToNode(row: NodeRow): EngineeringNodeData | null {
         ...base,
         type: "formula-sheet-node",
         formulaSheetData: sanitizeFormulaSheet(payload),
+      };
+    case "budget-sheet-node":
+      return {
+        ...base,
+        type: "budget-sheet-node",
+        budgetSheetData: sanitizeBudgetSheet(payload),
       };
     case "code-lab-node":
       return {
@@ -661,6 +675,9 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
           .from("workspace_nodes")
           .upsert(changedNodes, { onConflict: "workspace_id,id" });
         if (error) {
+          if (error.code === "23514" && changedNodes.some((r) => LARGE_CARD_TYPES.has(r.type))) {
+            throw new Error(LARGE_CARD_SETUP_HINT);
+          }
           if (error.code === "23514" && changedNodes.some((r) => r.type === "formula-sheet-node")) {
             throw new Error(FORMULA_NODE_SETUP_HINT);
           }

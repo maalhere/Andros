@@ -40,6 +40,7 @@ import {
   type GeminiStream,
   type ModelRequest,
 } from "@/lib/ai/gemini";
+import { NODE_ARCHETYPES } from "@/lib/canvas/nodePayload";
 import { extractStreamingStringField, parseJsonText, repairLatexControlChars } from "@/lib/ai/jsonText";
 import { quotaAllows, quotaConsume, resolveQuotaCaller, type QuotaCaller } from "@/lib/ai/serverQuota";
 
@@ -57,6 +58,7 @@ TIPOS DE NODO
 - "ai-chat-node": conversación con una IA (Gemini, Claude, OpenAI u otra), propia o importada. Su proveedor, resumen y últimos mensajes llegan en textExcerpt.
 - "form-sheet-node": ficha estructurada (historial clínico, receta, medición, registro…). Sus campos llegan en textExcerpt como «Etiqueta / clave = valor unidad»; "[revisar]" marca datos pendientes de confirmar. Las fotos adjuntas no se envían.
 - "formula-sheet-node": ficha de fórmula LaTeX reactiva. En textExcerpt llegan su LaTeX, la expresión, cada variable con su valor inyectado y su origen («← Ficha · clave», «Manual» o «Sin dato») y el «Resultado calculado» (ya calculado por Andros con los datos actuales: úsalo tal cual, no lo recalcules ni lo inventes). Si dice «Sin resultado», explica qué dato falta.
+- "budget-sheet-node": presupuesto. En textExcerpt llegan sus columnas, partidas y «Totales automáticos» ya calculados por Andros: úsalos tal cual.
 Cada nodo trae connectedNodeIds; la lista "connections" trae los cables con su etiqueta.
 
 FORMATO DE RESPUESTA (obligatorio)
@@ -94,16 +96,7 @@ REGLAS
 const str = (value: unknown, max: number): string =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
-const ARCHETYPES: NodeArchetype[] = [
-  "file-node",
-  "sketch-note-node",
-  "calc-latex-node",
-  "resource-link-node",
-  "code-lab-node",
-  "ai-chat-node",
-  "form-sheet-node",
-  "formula-sheet-node",
-];
+const ARCHETYPES: NodeArchetype[] = NODE_ARCHETYPES;
 
 function sanitizeActions(raw: unknown, context: OracleCanvasContext): OracleAction[] {
   if (!Array.isArray(raw)) return [];

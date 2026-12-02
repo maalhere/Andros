@@ -9,6 +9,7 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import { celebrate } from "@/lib/effects/celebrate";
 import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
 import { cardColorOf } from "@/lib/canvas/cardColors";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
 import { useCardMenuStore } from "@/store/useCardMenuStore";
 import {
   ArrowLeft,
@@ -25,6 +26,7 @@ import {
   Square,
   SquareFunction,
   Terminal,
+  Wallet,
   X,
   MoreHorizontal,
 } from "lucide-react";
@@ -67,6 +69,21 @@ const FormulaSheetNodeView = dynamic(
         role="status"
         aria-label="Cargando fórmula"
         className="my-3 h-44 rounded-xl border border-andros-border bg-andros-canvas animate-pulse motion-reduce:animate-none"
+      />
+    ),
+  }
+);
+
+// Presupuesto: se descarga al aparecer el primero del lienzo.
+const BudgetSheetNodeView = dynamic(
+  () => import("@/components/nodes/BudgetSheetNode").then((m) => m.BudgetSheetNodeView),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        role="status"
+        aria-label="Cargando presupuesto"
+        className="my-3 h-64 rounded-xl border border-andros-border bg-andros-canvas animate-pulse motion-reduce:animate-none"
       />
     ),
   }
@@ -417,6 +434,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
   const hasAlert = useNodeAlertCount(node.id) > 0;
   const animations = useSettingsStore((s) => s.animations);
   const full = animations === "full";
+  const cardWidth = cardWidthOf(node.type);
 
   const renderTypeIcon = () => {
     switch (node.type) {
@@ -436,6 +454,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
         return <ClipboardList className="w-4 h-4 text-andros-accent-ink shrink-0" />;
       case "formula-sheet-node":
         return <SquareFunction className="w-4 h-4 text-andros-accent-ink shrink-0" />;
+      case "budget-sheet-node":
+        return <Wallet className="w-4 h-4 text-andros-accent-ink shrink-0" />;
     }
   };
 
@@ -457,6 +477,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
         return <FormSheetNodeView node={node} variant={variant} />;
       case "formula-sheet-node":
         return <FormulaSheetNodeView node={node} variant={variant} />;
+      case "budget-sheet-node":
+        return <BudgetSheetNodeView node={node} variant={variant} />;
     }
   };
 
@@ -470,7 +492,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
 
   const containerClasses =
     variant === "canvas"
-      ? `group/node absolute w-80 rounded-2xl bg-andros-card border shadow-card-light dark:shadow-card-dark p-4 cursor-grab active:cursor-grabbing spring-micro select-none ${
+      ? `group/node absolute rounded-2xl bg-andros-card border shadow-card-light dark:shadow-card-dark p-4 cursor-grab active:cursor-grabbing spring-micro select-none ${
           isDragging ? "shadow-2xl border-andros-accent ring-2 ring-andros-accent/60 z-40" : ""
         } ${
           isSelected
@@ -509,13 +531,14 @@ export const EngineeringNode = React.memo(function EngineeringNode({
       onPointerMove={(e) => {
         if (variant !== "canvas" || !full) return;
         const r = e.currentTarget.getBoundingClientRect();
-        const k = r.width ? 320 / r.width : 1;
+        const k = r.width ? cardWidth / r.width : 1;
         e.currentTarget.style.setProperty("--sx", `${(e.clientX - r.left) * k}px`);
         e.currentTarget.style.setProperty("--sy", `${(e.clientY - r.top) * k}px`);
       }}
       style={
         variant === "canvas"
           ? {
+              width: `${cardWidth}px`,
               left: `${node.position.x}px`,
               top: `${node.position.y}px`,
               // Tu propio arrastre sigue al cursor sin retardo; los movimientos que

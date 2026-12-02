@@ -78,7 +78,8 @@ export type NodeArchetype =
   | "code-lab-node"
   | "ai-chat-node"
   | "form-sheet-node"
-  | "formula-sheet-node";
+  | "formula-sheet-node"
+  | "budget-sheet-node";
 
 /**
  * Alias de compatibilidad: los archivos de la Fase 0 importaban `NodeCategory`.
@@ -618,7 +619,34 @@ export interface FormulaSheetPayload extends CardAppearance {
 }
 
 // ----------------------------------------------------------------------------
-// 7. Nodo de ingeniería (unión estricta de los 8 tipos)
+// 6g. NODO TIPO 9 — Presupuesto (`budget-sheet-node`)
+//     Tabla con encabezados propios, columnas calculadas y totales automáticos.
+//     Las celdas usan el mismo motor que «Cálculo» (src/lib/canvas/sheet.ts).
+// ----------------------------------------------------------------------------
+
+export type BudgetColumnFormat = "text" | "number" | "currency" | "percent";
+
+export interface BudgetColumn {
+  label: string;
+  format: BudgetColumnFormat;
+  /** Se suma en la fila de totales. */
+  total: boolean;
+  /** Fórmula escrita para la fila 1; se copia a cada fila nueva con datos. */
+  formula?: string;
+}
+
+export interface BudgetSheetPayload extends CardAppearance {
+  /** La columna n-ésima usa la letra n-ésima: A, B, C… */
+  columns: BudgetColumn[];
+  /** Celdas con contenido. La fila 1 ya son datos (los títulos van en `columns`). */
+  gridCells: Record<string, SpreadsheetCell>;
+  rows: number;
+  /** Código ISO 4217: «USD», «MXN»… */
+  currency: string;
+}
+
+// ----------------------------------------------------------------------------
+// 7. Nodo de ingeniería (unión estricta de todos los tipos)
 // ----------------------------------------------------------------------------
 
 /** Campos comunes a cualquier nodo. */
@@ -646,6 +674,7 @@ export interface FileEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface SketchNoteEngineeringNode extends EngineeringNodeBase {
@@ -658,6 +687,7 @@ export interface SketchNoteEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface CalcLatexEngineeringNode extends EngineeringNodeBase {
@@ -670,6 +700,7 @@ export interface CalcLatexEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface ResourceLinkEngineeringNode extends EngineeringNodeBase {
@@ -682,6 +713,7 @@ export interface ResourceLinkEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface CodeLabEngineeringNode extends EngineeringNodeBase {
@@ -694,6 +726,7 @@ export interface CodeLabEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface AiChatEngineeringNode extends EngineeringNodeBase {
@@ -706,6 +739,7 @@ export interface AiChatEngineeringNode extends EngineeringNodeBase {
   codeLabData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface FormSheetEngineeringNode extends EngineeringNodeBase {
@@ -718,6 +752,7 @@ export interface FormSheetEngineeringNode extends EngineeringNodeBase {
   codeLabData?: undefined;
   aiChatData?: undefined;
   formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 export interface FormulaSheetEngineeringNode extends EngineeringNodeBase {
@@ -730,10 +765,24 @@ export interface FormulaSheetEngineeringNode extends EngineeringNodeBase {
   codeLabData?: undefined;
   aiChatData?: undefined;
   formSheetData?: undefined;
+  budgetSheetData?: undefined;
+}
+
+export interface BudgetSheetEngineeringNode extends EngineeringNodeBase {
+  type: "budget-sheet-node";
+  budgetSheetData: BudgetSheetPayload;
+  fileData?: undefined;
+  sketchNoteData?: undefined;
+  calcLatexData?: undefined;
+  resourceLinkData?: undefined;
+  codeLabData?: undefined;
+  aiChatData?: undefined;
+  formSheetData?: undefined;
+  formulaSheetData?: undefined;
 }
 
 /**
- * Un nodo es exactamente uno de los 8 tipos. Al comprobar `node.type`,
+ * Un nodo es exactamente uno de los tipos. Al comprobar `node.type`,
  * TypeScript garantiza que su payload existe (sin `?` ni `undefined`).
  */
 export type EngineeringNodeData =
@@ -744,7 +793,8 @@ export type EngineeringNodeData =
   | CodeLabEngineeringNode
   | AiChatEngineeringNode
   | FormSheetEngineeringNode
-  | FormulaSheetEngineeringNode;
+  | FormulaSheetEngineeringNode
+  | BudgetSheetEngineeringNode;
 
 /** Cambios parciales aceptados por `updateNodePayload`. */
 export type NodePayloadPatch =
@@ -755,7 +805,8 @@ export type NodePayloadPatch =
   | Partial<CodeLabPayload>
   | Partial<AiChatPayload>
   | Partial<FormSheetPayload>
-  | Partial<FormulaSheetPayload>;
+  | Partial<FormulaSheetPayload>
+  | Partial<BudgetSheetPayload>;
 
 /** Campos de cabecera editables con `updateNodeMeta`. */
 export type NodeMetaPatch = Partial<
@@ -782,4 +833,5 @@ export interface SpawnNodeInput {
   aiChatData?: Partial<AiChatPayload>;
   formSheetData?: Partial<FormSheetPayload>;
   formulaSheetData?: Partial<FormulaSheetPayload>;
+  budgetSheetData?: Partial<BudgetSheetPayload>;
 }

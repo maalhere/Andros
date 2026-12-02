@@ -5,8 +5,8 @@
 // ============================================================================
 
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
 
-const NODE_W = 320;
 const NODE_H = 220;
 
 export function focusNodeOnScreen(id: string): void {
@@ -18,7 +18,7 @@ export function focusNodeOnScreen(id: string): void {
     const scale = Math.max(ws.canvasTransform.scale, 0.8);
     ws.setCanvasTransform({
       scale,
-      x: window.innerWidth / 2 - (node.position.x + NODE_W / 2) * scale,
+      x: window.innerWidth / 2 - (node.position.x + cardWidthOf(node.type) / 2) * scale,
       y: window.innerHeight / 2 - (node.position.y + NODE_H / 2) * scale,
     });
     return;

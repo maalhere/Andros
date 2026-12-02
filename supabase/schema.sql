@@ -1843,3 +1843,21 @@ $$;
 
 revoke all on function public.consume_ai_quota() from public, anon;
 grant execute on function public.consume_ai_quota() to authenticated;
+
+-- ============================================================================
+-- 23. (Bloque 2) TIPOS DE FICHA "PRESUPUESTO" Y "CALENDARIO"
+--     Amplia el check de workspace_nodes.type con budget-sheet-node y
+--     calendar-node. Idempotente: no toca datos, tablas ni politicas RLS.
+--     Hay que ejecutarla ANTES de publicar la version que trae estas fichas:
+--     sin ella, guardar un espacio que contenga una da el error 23514.
+-- ============================================================================
+alter table public.workspace_nodes drop constraint if exists workspace_nodes_type_check;
+alter table public.workspace_nodes add constraint workspace_nodes_type_check
+  check (
+    type in (
+      'file-node', 'sketch-note-node', 'calc-latex-node',
+      'resource-link-node', 'code-lab-node', 'ai-chat-node',
+      'form-sheet-node', 'formula-sheet-node',
+      'budget-sheet-node', 'calendar-node'
+    )
+  );

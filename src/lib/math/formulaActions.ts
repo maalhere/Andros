@@ -19,7 +19,7 @@ import type {
   FormulaVariable,
 } from "@/types/workspace";
 import { FORMULA_MAX_VARIABLES, FORMULA_SHEET_CODE_TAG, isValidVariableKey, sanitizeAliases } from "./formulaSchema";
-import { numericFieldsOf, resolveWithSources } from "./formulaBinding";
+import { isNumericSource, numericFieldsOf, resolveWithSources } from "./formulaBinding";
 
 const ws = () => useWorkspaceStore.getState();
 
@@ -159,7 +159,7 @@ export function pickSourceNodes(
   nodes: EngineeringNodeData[],
   selectedNodeId: string | null
 ): EngineeringNodeData[] {
-  const candidates = nodes.filter((n) => n.type === "form-sheet-node" || n.type === "calc-latex-node");
+  const candidates = nodes.filter(isNumericSource);
   const chosen: EngineeringNodeData[] = [];
   let pending = data.variables.map((v) => v.key);
 

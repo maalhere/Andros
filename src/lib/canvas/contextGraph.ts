@@ -17,6 +17,7 @@ import type {
   NodeConnection,
 } from "@/types/workspace";
 import { formatScale, isIdentityScale } from "@/lib/3d/modelScale";
+import { serializeBudget } from "@/lib/budget/budgetSheet";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 
@@ -195,6 +196,9 @@ export function serializeNodeForContext(node: EngineeringNodeData, graph?: Formu
     case "formula-sheet-node":
       // LaTeX, variables con su valor inyectado y origen, y el resultado final.
       lines.push(serializeFormulaSheet(node, graph));
+      break;
+    case "budget-sheet-node":
+      lines.push(serializeBudget(node.title, node.budgetSheetData));
       break;
   }
   return clip(lines.join("\n"), MAX_NODE_CHARS);

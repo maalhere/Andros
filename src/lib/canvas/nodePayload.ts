@@ -14,6 +14,7 @@ export const NODE_PAYLOAD_KEYS = {
   "ai-chat-node": "aiChatData",
   "form-sheet-node": "formSheetData",
   "formula-sheet-node": "formulaSheetData",
+  "budget-sheet-node": "budgetSheetData",
 } as const satisfies Record<NodeArchetype, string>;
 
 /** Todos los tipos de ficha que existen. */

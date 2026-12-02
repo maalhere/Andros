@@ -11,6 +11,7 @@
 // ============================================================================
 
 import type { EngineeringNodeData, NodeConnection, SpreadsheetCell } from "@/types/workspace";
+import { budgetTable } from "@/lib/budget/budgetSheet";
 import { SHEET_COLUMN_LETTERS, computeSheet, rawOfCells } from "@/lib/canvas/sheet";
 import { allPhotos, formatFieldValue } from "@/lib/forms/formSchema";
 import {
@@ -129,7 +130,7 @@ function categoryOf(node: EngineeringNodeData): PlanCategory {
     const text = normalize(source ?? "");
     for (const [category, pattern] of CATEGORY_PATTERNS) if (pattern.test(text)) return category;
   }
-  return node.type === "calc-latex-node" ? "budget" : "other";
+  return node.type === "calc-latex-node" || node.type === "budget-sheet-node" ? "budget" : "other";
 }
 
 // ----------------------------------------------------------------------------
@@ -234,6 +235,10 @@ function sectionFromNode(node: EngineeringNodeData, graph: FormulaGraph): PlanSe
       const note = data.justificationText?.trim() || null;
       if (!table && !note) return null;
       return { ...base, table, note };
+    }
+    case "budget-sheet-node": {
+      const table = budgetTable(node.budgetSheetData);
+      return table.rows.length > 0 ? { ...base, table: { ...table, kind: "sheet" as const } } : null;
     }
     case "resource-link-node": {
       const data = node.resourceLinkData;

@@ -41,6 +41,7 @@ import {
   Sun,
   Swords,
   Terminal,
+  Wallet,
 } from "lucide-react";
 import { useFormulaCreatorStore } from "@/store/useFormulaCreatorStore";
 import { usePendingStore } from "@/store/usePendingStore";
@@ -97,6 +98,7 @@ const NODE_ICONS: Record<NodeArchetype, React.ReactNode> = {
   "ai-chat-node": <Bot className="w-4 h-4" />,
   "form-sheet-node": <ClipboardList className="w-4 h-4" />,
   "formula-sheet-node": <SquareFunction className="w-4 h-4" />,
+  "budget-sheet-node": <Wallet className="w-4 h-4" />,
 };
 
 /** Minúsculas y sin tildes: «calculo» encuentra «Cálculo». */
@@ -189,6 +191,14 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
         keywords: "crear nota bloque tarjeta apunte",
         icon: <StickyNote className="w-4 h-4" />,
         run: () => quickAdd("note"),
+      },
+      {
+        id: "new-budget",
+        group: "Acciones",
+        label: "Nuevo presupuesto",
+        keywords: "crear presupuesto gastos costos tabla hoja totales partidas",
+        icon: <Wallet className="w-4 h-4" />,
+        run: () => quickAdd("budget"),
       },
       ...(selectedCount > 0
         ? ([

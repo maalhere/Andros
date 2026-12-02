@@ -4,22 +4,25 @@ import { markPendingImportPanel } from "@/lib/ai/nodeChatClient";
 import { useFormsLibraryStore } from "@/store/useFormsLibraryStore";
 import { useFormulaCreatorStore } from "@/store/useFormulaCreatorStore";
 import { createResolutionCard } from "@/lib/cde/resolutionActions";
+import { cardWidthOf } from "@/lib/canvas/cardSize";
+import type { NodeArchetype } from "@/types/workspace";
 import { primarySelectedId } from "@/lib/canvas/selection";
 
 // ============================================================================
 // ANDROS — MENÚ "+ AGREGAR" (dock de escritorio y cajón del teléfono)
 // Las opciones visibles para cualquier persona: Archivo 3D, Nota, Enlace
-// Web/YouTube, Cálculo, Ficha (librería de formatos), Fórmula LaTeX, Nodo IA e
-// Importar chat. Ambos viewports usan estas mismas funciones.
+// Web/YouTube, Cálculo, Presupuesto, Ficha (librería de formatos), Fórmula
+// LaTeX, Nodo IA e Importar chat. Ambos viewports usan estas mismas funciones.
 // ============================================================================
 
-export type QuickAddKind = "file3d" | "note" | "link" | "calc" | "forms" | "resolution" | "formula" | "ai" | "ai-import";
+export type QuickAddKind = "file3d" | "note" | "link" | "calc" | "budget" | "forms" | "resolution" | "formula" | "ai" | "ai-import";
 
 export const QUICK_ADD_OPTIONS: { kind: QuickAddKind; label: string; description: string }[] = [
   { kind: "file3d", label: "Archivo 3D", description: "Sube una pieza .stl, .obj o .3mf" },
   { kind: "note", label: "Nota", description: "Texto, listas y bocetos rápidos" },
   { kind: "link", label: "Enlace web", description: "Video, paper o página con vista previa" },
   { kind: "calc", label: "Cálculo", description: "Hoja con fórmulas y ecuaciones" },
+  { kind: "budget", label: "Presupuesto", description: "Partidas, totales automáticos, filtros y fórmulas" },
   { kind: "forms", label: "Librería de fichas", description: "Fichas con campos y fotos, replicables o llenadas con IA" },
   { kind: "resolution", label: "Ficha de resolución", description: "Algo pendiente por resolver: Rojo hasta pasarla a Verde" },
   { kind: "formula", label: "Fórmula LaTeX", description: "Se calcula sola con los datos de tus fichas conectadas" },
@@ -57,12 +60,12 @@ export function takePendingFile(nodeId: string): File | null {
  * pantalla), con un pequeño escalonado para que varios nodos seguidos no se
  * tapen por completo.
  */
-export function visibleSpawnPoint(): { x: number; y: number } {
+export function visibleSpawnPoint(type?: NodeArchetype): { x: number; y: number } {
   const { canvasTransform, nodes } = useWorkspaceStore.getState();
   const cascade = (nodes.length % 6) * 36;
   const centerX = (window.innerWidth / 2 - canvasTransform.x) / canvasTransform.scale;
   const centerY = (window.innerHeight / 2 - canvasTransform.y) / canvasTransform.scale;
-  return { x: Math.round(centerX - 170 + cascade), y: Math.round(centerY - 140 + cascade) };
+  return { x: Math.round(centerX - (type ? cardWidthOf(type) / 2 : 170) + cascade), y: Math.round(centerY - (type ? 290 : 140) + cascade) };
 }
 
 /**
@@ -109,6 +112,9 @@ export function quickAdd(kind: QuickAddKind, file?: File): string {
       break;
     case "calc":
       id = ws.aiCreateNode({ type: "calc-latex-node", position });
+      break;
+    case "budget":
+      id = ws.aiCreateNode({ type: "budget-sheet-node", position: visibleSpawnPoint("budget-sheet-node") });
       break;
     default:
       id = "";

@@ -10,6 +10,7 @@
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 import type { OracleCanvasContext, OracleCanvasNodeSummary } from "@/types/oracle";
 import { serializeAiChat } from "@/lib/canvas/contextGraph";
+import { serializeBudget } from "@/lib/budget/budgetSheet";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 
@@ -95,6 +96,8 @@ function excerptOf(node: EngineeringNodeData, graph: FormulaGraph): string | und
 
   // Resultado ya calculado con los datos de sus fichas conectadas (0 ms, sin IA).
   if (node.type === "formula-sheet-node") return clip(serializeFormulaSheet(node, graph), 2000);
+
+  if (node.type === "budget-sheet-node") return clip(serializeBudget(node.title, node.budgetSheetData), 2500);
 
   return undefined;
 }

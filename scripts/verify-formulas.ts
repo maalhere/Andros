@@ -10,6 +10,26 @@
 import { compileFormula, evaluateFormula, formatFormulaResult } from "@/lib/math/formulaEval";
 import { resolveFormula, serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 import { FORMULA_PRESETS, sanitizeFormulaDraft, sanitizeFormulaSheet } from "@/lib/math/formulaSchema";
+import fs from "node:fs";
+import { computeSheet, removeSheetRow, sheetNumericValues, shiftFormulaRow } from "@/lib/canvas/sheet";
+import {
+  EMPTY_BUDGET_VIEW,
+  budgetTable,
+  budgetTotals,
+  createBudgetPayload,
+  deleteBudgetRow,
+  dropLastColumn,
+  filterOptions,
+  formatBudgetNumber,
+  isRowEmpty,
+  sanitizeBudgetSheet,
+  serializeBudget,
+  setBudgetCell,
+  visibleRows,
+} from "@/lib/budget/budgetSheet";
+import { buildPlanDocument } from "@/lib/plan/planDocument";
+import { NODE_ARCHETYPES } from "@/lib/canvas/nodePayload";
+import { quickAddOptionsFor } from "@/lib/canvas/quickAdd";
 import type {
   CalcLatexEngineeringNode,
   EngineeringNodeData,
@@ -262,6 +282,101 @@ const bad = sanitizeFormulaDraft({ expression: "alert(1)", variables: [] });
 check("borrador IA con expresión no evaluable → rechazado", !bad.ok, bad);
 const noLatex = sanitizeFormulaDraft({ expression: "a / b", resultLabel: "Esfuerzo", variables: [{ key: "a" }, { key: "b" }] }, () => false);
 check("LaTeX inválido → se genera desde la expresión", noLatex.ok && noLatex.data.latex === "\\text{Esfuerzo} = \\frac{a}{b}", noLatex.ok ? noLatex.data.latex : noLatex);
+
+// ----------------------------------------------------------------------------
+console.log("\nHoja de cálculo: motor (SI, comparadores, filas)");
+const sheetOf = (raw: Record<string, string>) => computeSheet(raw);
+const cellOf = (raw: Record<string, string>, address = "Z1") => sheetOf(raw)[address];
+const calc = (formula: string, raw: Record<string, string> = {}) => cellOf({ ...raw, Z1: formula });
+
+check("lo de siempre: =B2*1000/B3", calc("=B2*1000/B3", { B2: "10", B3: "4" }).computed === "2500");
+check("lo de siempre: coma decimal fuera de funciones y en SUMA", calc("=1,5*2").computed === "3" && calc("=SUMA(1,5;2)").computed === "3,5" && calc("=SUM(B1*1,16)", { B1: "100" }).computed === "116");
+check("lo de siempre: rangos ignoran el texto", calc("=SUM(A1:A3)", { A1: "5", A2: "hola", A3: "7" }).computed === "12");
+check("lo de siempre: división entre cero y ciclos", calc("=1/0").error === "#DIV/0!" && cellOf({ A1: "=B1", B1: "=A1" }, "A1").error === "#CICLO!");
+check("lo de siempre: «=B2» con B2 vacía es 0", calc("=B2").computed === "0");
+check("lo de siempre: función desconocida", calc("=CONSTRUCTOR(1)").error === "#NOMBRE?" && calc("=alert(1)").error === "#NOMBRE?");
+check("comparadores", ["=2>1", "=1<2", "=2>=2", "=2<=2", "=2=2", "=2<>3", "=2≥1", "=1≤1", "=1≠2", "=1!=2"].every((f) => calc(f).computed === "VERDADERO"));
+check("comparador falso", calc("=1>2").computed === "FALSO");
+check("comparar textos sin distinguir mayúsculas", calc('=A1="pagado"', { A1: "Pagado" }).computed === "VERDADERO");
+check("celda vacía = 0 y = \"\"", calc("=A1=0").computed === "VERDADERO" && calc('=A1=""').computed === "VERDADERO");
+check("SI / IF con ; y con ,", calc("=SI(2>1;10;20)").computed === "10" && calc("=IF(2<1,10,20)").computed === "20");
+check("en SI la coma entre dígitos separa argumentos", calc("=IF(A1>5,10,20)", { A1: "9" }).computed === "10");
+check("con ; la coma vuelve a ser decimal", calc("=SI(A1>1,5;2,5;0)", { A1: "2" }).computed === "2,5");
+check("SI solo evalúa su rama (sin #DIV/0!)", calc("=SI(B1=0;0;A1/B1)", { A1: "5", B1: "0" }).computed === "0" && !calc("=SI(B1=0;0;A1/B1)", { A1: "5", B1: "0" }).error);
+check("SI devuelve texto, también anidado", calc('=SI(F1>=E1;"Pagado";SI(F1>0;"Parcial";"Pendiente"))', { E1: "10", F1: "3" }).computed === "Parcial");
+check("SI sin tercera rama deja la celda en blanco", calc("=SI(1>2;5)").computed === "");
+check("SI con argumentos de más o de menos → error", calc("=SI(1)").error === "#ERROR" && calc("=SI(1;2;3;4)").error === "#ERROR");
+check("Y, O, NO", calc("=Y(1<2;2<3)").computed === "VERDADERO" && calc("=O(1>2;2>3)").computed === "FALSO" && calc("=NO(1>2)").computed === "VERDADERO");
+check("REDONDEAR y CONTAR", calc("=REDONDEAR(2,345;2)").computed === "2,35" && calc("=CONTAR(A1:A3)", { A1: "1", A2: "x", A3: "3" }).computed === "2");
+check("porcentaje: =B1*16%", calc("=B1*16%", { B1: "200" }).computed === "32");
+check("el error de una celda se propaga", calc("=A1+1", { A1: "=1/0" }).error === "#DIV/0!");
+check("texto sin cerrar o basura → #ERROR", calc('=SI(1;"a').error === "#ERROR" && calc("=1 2").error === "#ERROR" && calc("=2 @ 3").error === "#ERROR");
+check("una fórmula de texto no cuenta como número", sheetNumericValues(sheetOf({ A1: '="hola"', B1: "=2+2" })).B1 === 4 && !("A1" in sheetNumericValues(sheetOf({ A1: '="hola"' }))));
+check("copiar fórmula a otra fila mueve solo las de su fila", shiftFormulaRow('=C1*D1*H$9'.replace("$", "") + '&"C1"', 1, 5).startsWith("=C5*D5*H9") && shiftFormulaRow('=SI(E1=0;"E1";SUM(A1:F1))', 1, 12) === '=SI(E12=0;"E1";SUM(A12:F12))');
+check("los nombres de función no se confunden con celdas", shiftFormulaRow("=MAX1(A1)", 1, 2) === "=MAX1(A2)");
+const cutRow = removeSheetRow({ A1: "1", A2: "2", A3: "3", B3: "=A3*2", C1: "=SUM(A1:A3)", D1: "=A2", E1: '="A2"' }, 2);
+check("quitar fila: sube lo de abajo, encoge rangos y avisa con #REF!", JSON.stringify(cutRow) === JSON.stringify({ A1: "1", A2: "3", B2: "=A2*2", C1: "=SUM(A1:A2)", D1: "=#REF!", E1: '="A2"' }) && sheetOf(cutRow).D1.error === "#REF!" && sheetOf(cutRow).C1.computed === "4", cutRow);
+
+// ----------------------------------------------------------------------------
+console.log("\nFicha «Presupuesto»");
+const budget = createBudgetPayload();
+check("plantilla: encabezados, 3 ejemplos marcados y moneda", budget.columns.map((c) => c.label).join() === "Concepto,Categoría,Cant.,Unitario,Total,Pagado,Estado" && [1, 2, 3].every((r) => budget.gridCells[`A${r}`].raw.includes("(ejemplo)")) && budget.currency === "USD");
+check("plantilla: total y estado calculados por fila", budget.gridCells.E2.raw === "=C2*D2" && budget.gridCells.E2.computed === "600" && [1, 2, 3].map((r) => budget.gridCells[`G${r}`].computed).join() === "Parcial,Pendiente,Pagado");
+check("totales automáticos: solo las columnas marcadas", budgetTotals(budget).map((t) => t?.value ?? "-").join() === "-,-,-,-,1875,675,-");
+let grown = { ...budget, gridCells: setBudgetCell(budget, "A4", "Audio") };
+check("escribir en una fila vacía copia sus fórmulas", grown.gridCells.E4.raw === "=C4*D4" && grown.gridCells.G4.raw.includes("F4>=E4") && grown.gridCells.G4.computed === "");
+grown = { ...grown, gridCells: setBudgetCell(grown, "E4", "99") };
+grown = { ...grown, gridCells: setBudgetCell(grown, "A4", "Audio y luces") };
+check("una fórmula sobrescrita a mano se respeta", grown.gridCells.E4.raw === "99");
+let emptied = { ...budget, gridCells: setBudgetCell(budget, "A5", "x") };
+emptied = { ...emptied, gridCells: setBudgetCell(emptied, "A5", "") };
+check("vaciar la fila quita también sus fórmulas automáticas", isRowEmpty(emptied, 5));
+check("formato de moneda, número y porcentaje", /1\.?200,00\s\$/.test(formatBudgetNumber(1200, "currency", "USD")) && formatBudgetNumber(0.16, "percent", "USD") === "16 %" && formatBudgetNumber(12345.6, "number", "USD") === "12.345,6");
+const errorTotal = budgetTotals({ ...budget, gridCells: setBudgetCell(budget, "E1", "=1/0") })[4];
+check("una celda con error se ve en el total (no se oculta)", errorTotal?.value === null && errorTotal.text === "#DIV/0!");
+
+const v = (patch: Partial<typeof EMPTY_BUDGET_VIEW>) => visibleRows(budget, { ...EMPTY_BUDGET_VIEW, ...patch });
+check("vista: sin filtros se ven todas las filas", v({}).join() === "1,2,3,4,5,6,7,8");
+check("vista: ordenar por total, con las vacías al final", v({ sort: { column: 4, direction: "desc" } }).slice(0, 4).join() === "1,2,3,4" && v({ sort: { column: 4, direction: "asc" } }).slice(0, 4).join() === "3,2,1,4");
+check("vista: buscar sin tildes ni mayúsculas", v({ query: "PAPELERIA" }).join() === "3");
+check("vista: filtrar por un valor", v({ filter: { column: 6, value: "Pendiente" } }).join() === "2" && budgetTotals(budget, v({ filter: { column: 6, value: "Pendiente" } }))[4]?.value === 600);
+check("vista: filtro de una columna que ya no existe se ignora", v({ filter: { column: 9, value: "x" }, sort: { column: 9, direction: "asc" } }).length === 8);
+check("vista: opciones de filtro de las columnas de texto", filterOptions(budget).map((g) => g.label).join() === "Categoría,Estado");
+const beforeView = JSON.stringify(budget);
+v({ sort: { column: 0, direction: "desc" }, query: "a" });
+check("ordenar y filtrar no cambia los datos", JSON.stringify(budget) === beforeView);
+check("la vista es local: no se guarda ni se sincroniza", !/persist|localStorage|supabase|send\(/.test(fs.readFileSync("src/store/useBudgetViewStore.ts", "utf8").replace(/\/\/.*/g, "")));
+
+const removedRow = deleteBudgetRow(budget, 1);
+check("quitar una fila recalcula la hoja", removedRow.rows === 7 && removedRow.gridCells.A1.raw.startsWith("Comida") && removedRow.gridCells.E1.raw === "=C1*D1" && removedRow.gridCells.E1.computed === "600");
+check("quitar la última columna y nunca la única", dropLastColumn(budget)?.columns.length === 6 && dropLastColumn({ ...budget, columns: budget.columns.slice(0, 1) }) === null);
+
+const clean = sanitizeBudgetSheet(JSON.parse(JSON.stringify({ ...budget, cardColor: "ochre" })));
+check("sanitize: ida y vuelta sin pérdidas (con color)", JSON.stringify(clean) === JSON.stringify({ ...budget, cardColor: "ochre" }));
+const hostile = sanitizeBudgetSheet({
+  columns: [{ label: "<b>x</b>", format: "html", total: "sí", formula: "javascript:1" }, null],
+  gridCells: { A1: { raw: "=2+2", computed: "TRAMPA" }, Z9: { raw: "fuera" }, __proto__: { raw: "x" }, B999: { raw: "x" }, B2: { raw: 7 }, A2: null },
+  rows: 1e9,
+  currency: "ZZZ",
+  cardColor: "javascript",
+});
+check("sanitize: recalcula lo mostrado y descarta lo inválido", hostile.gridCells.A1.computed === "4" && Object.keys(hostile.gridCells).join() === "A1" && hostile.rows === 200 && hostile.currency === "USD" && hostile.columns[0].format === "text" && !hostile.columns[0].total && !hostile.columns[0].formula && !hostile.cardColor, hostile);
+check("sanitize: payload vacío → plantilla sin filas", sanitizeBudgetSheet(null).columns.length === 7 && Object.keys(sanitizeBudgetSheet(undefined).gridCells).length === 0);
+check("la IA lee partidas y totales", /Totales automáticos: Total: /.test(serializeBudget("Boda", budget)) && budgetTable(budget).rows.length === 3);
+
+const budgetNode: EngineeringNodeData = { id: "bud", type: "budget-sheet-node", title: "Presupuesto", codeTag: "PRESUPUESTO", position: { x: 0, y: 0 }, updatedAt: "", budgetSheetData: budget };
+const plan = buildPlanDocument("Evento", [budgetNode]);
+check("plan del día: tabla, total y categoría Presupuesto", plan.sections[0]?.category === "budget" && plan.sections[0].table?.rows.length === 3 && /1\.?875,00/.test(plan.budgetTotal ?? ""), plan.budgetTotal);
+const perPerson: FormulaSheetEngineeringNode = { id: "pp", type: "formula-sheet-node", title: "Costo por persona", codeTag: "", position: { x: 0, y: 0 }, updatedAt: "", formulaSheetData: { latex: "", expression: "t / n", resultLabel: "Costo", resultUnit: "USD", variables: [{ key: "t", symbolLatex: "t", label: "Presupuesto total", aliases: ["presupuesto_total"] }, { key: "n", symbolLatex: "n", label: "Personas", aliases: [], manualValue: 25 }] } };
+const linked = resolveFormula(perPerson, graphOf([budgetNode, perPerson], [edge("bud", "pp")]));
+check("una fórmula conectada usa el total del presupuesto", linked.result.ok && linked.result.value === 75, linked.result);
+
+const schemaSql = fs.readFileSync("supabase/schema.sql", "utf8").replace(/\r\n/g, "\n");
+const section23 = schemaSql.slice(schemaSql.indexOf("-- 23. (Bloque 2)"));
+check("SQL §23: idempotente, al final y con los 10 tipos", schemaSql.includes("-- 23. (Bloque 2)") && /drop constraint if exists workspace_nodes_type_check;[\s\S]*add constraint workspace_nodes_type_check/.test(section23) && [...NODE_ARCHETYPES, "calendar-node"].every((t) => section23.includes(`'${t}'`)));
+check("SQL §23: no toca políticas ni datos", !/policy|delete from|update public|drop table/i.test(section23.replace(/--.*/g, "")));
+const quick = fs.readFileSync("src/lib/canvas/quickAdd.ts", "utf8");
+check("Presupuesto disponible en Modo Simple y Experto", quickAddOptionsFor(false).some((o) => o.kind === "budget") && quickAddOptionsFor(true).some((o) => o.kind === "budget") && quick.includes('case "budget":'));
 
 console.log(`\n${passed} correctas · ${failed} fallidas\n`);
 if (failed > 0) process.exit(1);
