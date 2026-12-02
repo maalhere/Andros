@@ -93,6 +93,17 @@ export type NodeCategory = NodeArchetype;
  */
 export type LegacyNodeCategory = "calculation" | "oracle" | "cad" | "reference";
 
+/** Color editorial de una ficha (los tonos viven en globals.css). */
+export type CardColorId = "clay" | "ochre" | "sage" | "teal" | "slate" | "plum" | "graphite";
+
+/**
+ * Aspecto común a TODOS los payload. Va dentro del `payload` (sin columna
+ * propia): por eso cada sanitizador por tipo debe conservarlo.
+ */
+export interface CardAppearance {
+  cardColor?: CardColorId;
+}
+
 export interface TelemetryMetric {
   id: string;
   label: string;
@@ -150,7 +161,7 @@ export interface ConnectionDraft {
 
 export type FileTransferStatus = "empty" | "uploading" | "ready" | "error";
 
-export interface FileNodePayload {
+export interface FileNodePayload extends CardAppearance {
   /** Nombre completo con extensión, ej. "Nudo_K_v2.4.step". Vacío si no hay archivo. */
   fileName: string;
   /** Extensión en minúsculas y sin punto, ej. "step". Vacío si no tiene. */
@@ -243,7 +254,7 @@ export interface SketchStroke {
 
 export type SketchCanvasMode = "text" | "draw" | "split";
 
-export interface SketchNotePayload {
+export interface SketchNotePayload extends CardAppearance {
   /** Versión HTML del texto, lista para exportar o renderizar con formato rico. */
   richTextHtml: string;
   /** Bloques de texto ordenados (títulos, párrafos y viñetas). */
@@ -283,7 +294,7 @@ export interface LatexEquation {
   aiGenerated?: boolean;
 }
 
-export interface CalcLatexPayload {
+export interface CalcLatexPayload extends CardAppearance {
   /** Texto que explica el porqué del cálculo. */
   justificationText: string;
   /** Ecuaciones LaTeX asociadas a la hoja. */
@@ -332,7 +343,7 @@ export interface ResourcePaperData {
   summary: string;
 }
 
-export interface ResourceLinkPayload {
+export interface ResourceLinkPayload extends CardAppearance {
   /** URL exactamente como la pegó el usuario. */
   url: string;
   platform: ResourceLinkPlatform;
@@ -380,7 +391,7 @@ export interface CodeLabRunResult {
   errorMessage?: string;
 }
 
-export interface CodeLabPayload {
+export interface CodeLabPayload extends CardAppearance {
   /** Código fuente tal como lo escribió el usuario. */
   code: string;
   /** Resultado de la última ejecución (o `undefined` si nunca se ejecutó). */
@@ -424,7 +435,7 @@ export interface AiChatSource {
   importedCount: number;
 }
 
-export interface AiChatPayload {
+export interface AiChatPayload extends CardAppearance {
   provider: AiProvider;
   /** Modelo elegido ("auto" = cadena de respaldo del servidor en Gemini). */
   model: string;
@@ -497,7 +508,7 @@ export interface FormField {
   needsReview?: boolean;
 }
 
-export interface FormSheetPayload {
+export interface FormSheetPayload extends CardAppearance {
   /** Formato de la librería del que salió la ficha (o "custom"). */
   templateId: string;
   /** Categoría libre: «Salud», «Técnico», «Logística»… */
@@ -590,7 +601,7 @@ export interface FormulaVariable {
   lockManual?: boolean;
 }
 
-export interface FormulaSheetPayload {
+export interface FormulaSheetPayload extends CardAppearance {
   /** Expresión simbólica en LaTeX (KaTeX), p. ej. `\text{IMC} = \frac{m}{h^2}`. */
   latex: string;
   /** Expresión evaluable con las `key` de las variables, p. ej. `m / (h ^ 2)`. */

@@ -11,7 +11,7 @@
 // ============================================================================
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { EngineeringNodeData, NodeArchetype, NodeConnection } from "@/types/workspace";
+import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 import {
   createEmptyAiChatPayload,
   createEmptyCalcLatexPayload,
@@ -20,6 +20,8 @@ import {
   createEmptyResourceLinkPayload,
   createEmptySketchNotePayload,
 } from "@/store/useWorkspaceStore";
+import { cardAppearance } from "@/lib/canvas/cardColors";
+import { isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { sanitizeFormSheet } from "@/lib/forms/formSchema";
 import { sanitizeFormulaSheet } from "@/lib/math/formulaSchema";
 
@@ -156,25 +158,14 @@ export interface PublicBoard {
   connections: NodeConnection[];
 }
 
-const VALID_TYPES: NodeArchetype[] = [
-  "file-node",
-  "sketch-note-node",
-  "calc-latex-node",
-  "resource-link-node",
-  "code-lab-node",
-  "ai-chat-node",
-  "form-sheet-node",
-  "formula-sheet-node",
-];
-
 const str = (v: unknown, max = 400): string => (typeof v === "string" ? v.slice(0, max) : "");
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** Valida un nodo de la respuesta pública y completa lo que falte. */
 function nodeFromPublic(raw: unknown): EngineeringNodeData | null {
   const n = obj(raw);
-  const type = n.type as NodeArchetype;
-  if (typeof n.id !== "string" || !VALID_TYPES.includes(type)) return null;
+  const type = n.type;
+  if (typeof n.id !== "string" || !isNodeArchetype(type)) return null;
   const payload = obj(n.payload);
   const base = {
     id: n.id,
@@ -199,7 +190,12 @@ function nodeFromPublic(raw: unknown): EngineeringNodeData | null {
       return {
         ...base,
         type,
-        aiChatData: { ...createEmptyAiChatPayload(), summary: str(payload.summary, 2000) || undefined, messages: [] },
+        aiChatData: {
+          ...createEmptyAiChatPayload(),
+          summary: str(payload.summary, 2000) || undefined,
+          messages: [],
+          ...cardAppearance(payload),
+        },
       };
     case "form-sheet-node":
       return { ...base, type, formSheetData: sanitizeFormSheet(payload) };

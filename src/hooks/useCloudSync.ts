@@ -32,6 +32,8 @@ import {
   useWorkspaceStore,
 } from "@/store/useWorkspaceStore";
 import { clipboardStoragePaths } from "@/lib/canvas/clipboard";
+import { cardAppearance } from "@/lib/canvas/cardColors";
+import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { useLandingStore } from "@/store/useLandingStore";
 import { useToastStore } from "@/store/useToastStore";
 import { useCollabStore } from "@/store/useCollabStore";
@@ -74,7 +76,7 @@ const UPLOAD_RETRY_DELAYS_MS = [2000, 6000];
 // 1. Filas de la base de datos ↔ objetos del lienzo
 // ----------------------------------------------------------------------------
 
-interface NodeRow {
+export interface NodeRow {
   workspace_id: string;
   id: string;
   owner_id: string;
@@ -135,6 +137,7 @@ function cloudFilePayload(file: FileNodePayload): FileNodePayload {
     ...(file.modelDimensionsMm ? { modelDimensionsMm: file.modelDimensionsMm } : {}),
     ...(file.scale ? { scale: file.scale } : {}),
     ...(file.autoSupports ? { autoSupports: true } : {}),
+    ...cardAppearance(file),
   };
 }
 
@@ -161,7 +164,8 @@ const FORMULA_NODE_SETUP_HINT =
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function nodeToRow(
+/** Ficha → fila de `workspace_nodes` (exportada para scripts/verify-selection.ts). */
+export function nodeToRow(
   node: EngineeringNodeData,
   sortOrder: number,
   workspaceId: string,
@@ -202,7 +206,8 @@ function nodeToRow(
   };
 }
 
-function rowToNode(row: NodeRow): EngineeringNodeData | null {
+/** Fila → ficha, validando el contenido por tipo. */
+export function rowToNode(row: NodeRow): EngineeringNodeData | null {
   const payload =
     row.payload && typeof row.payload === "object" ? (row.payload as object) : {};
 
@@ -325,23 +330,12 @@ export interface WorkspaceSeed {
   strokes: CanvasStroke[];
 }
 
-const NODE_DATA_KEY: Record<string, string> = {
-  "file-node": "fileData",
-  "sketch-note-node": "sketchNoteData",
-  "calc-latex-node": "calcLatexData",
-  "resource-link-node": "resourceLinkData",
-  "code-lab-node": "codeLabData",
-  "ai-chat-node": "aiChatData",
-  "form-sheet-node": "formSheetData",
-  "formula-sheet-node": "formulaSheetData",
-};
-
 /** Valida un nodo leído de un archivo externo (.andros.zip) y completa lo que falte. */
 export function parseImportedNode(raw: unknown): EngineeringNodeData | null {
   if (!raw || typeof raw !== "object") return null;
   const n = raw as Record<string, unknown>;
-  const dataKey = typeof n.type === "string" ? NODE_DATA_KEY[n.type] : undefined;
-  if (!dataKey || typeof n.id !== "string" || !n.id) return null;
+  if (!isNodeArchetype(n.type) || typeof n.id !== "string" || !n.id) return null;
+  const dataKey = NODE_PAYLOAD_KEYS[n.type];
   const pos = (n.position ?? {}) as { x?: unknown; y?: unknown };
   const text = (v: unknown) => (typeof v === "string" ? v : null);
   return rowToNode({
@@ -349,7 +343,7 @@ export function parseImportedNode(raw: unknown): EngineeringNodeData | null {
     owner_id: "",
     sort_order: 0,
     id: n.id,
-    type: n.type as NodeArchetype,
+    type: n.type,
     title: text(n.title) ?? "",
     code_tag: text(n.codeTag) ?? "",
     summary: text(n.summary),

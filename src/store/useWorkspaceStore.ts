@@ -7,6 +7,7 @@ import {
   CanvasStroke,
   AiChatPayload,
   CalcLatexPayload,
+  CardColorId,
   ChecklistItem,
   CodeLabPayload,
   ConnectionDraft,
@@ -49,6 +50,8 @@ import {
   type CardClipboard,
 } from "@/lib/canvas/clipboard";
 
+import { withCardColor } from "@/lib/canvas/cardColors";
+
 export { createEmptyFormSheetPayload, createEmptyFormulaSheetPayload };
 
 // ============================================================================
@@ -89,6 +92,8 @@ interface WorkspaceState {
   runNodeSimulation: (id: string) => void;
   updateNodePayload: (id: string, patch: NodePayloadPatch) => void;
   updateNodeMeta: (id: string, patch: NodeMetaPatch) => void;
+  /** Color de una o varias fichas en un solo cambio (`null` = sin color). */
+  setCardsColor: (ids: readonly string[], color: CardColorId | null) => void;
 
   /** Reemplaza el lienzo completo (lo usa la nube al cargar el workspace guardado). */
   hydrateWorkspace: (nodes: EngineeringNodeData[], connections: NodeConnection[]) => void;
@@ -1471,6 +1476,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         node.id === id ? { ...node, ...patch, updatedAt: "Ahora mismo" } : node
       ),
     })),
+
+  setCardsColor: (ids, color) =>
+    set((state) => {
+      const wanted = new Set(ids);
+      return {
+        nodes: state.nodes.map((node) =>
+          wanted.has(node.id) ? { ...withCardColor(node, color), updatedAt: "Ahora mismo" } : node
+        ),
+      };
+    }),
 
   hydrateWorkspace: (nodes, connections) =>
     set((state) => {

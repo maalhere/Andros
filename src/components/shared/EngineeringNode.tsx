@@ -8,6 +8,7 @@ import { NodeCalendarButton, NodeCommentButton } from "@/components/nodes/NodeHe
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { celebrate } from "@/lib/effects/celebrate";
 import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
+import { cardColorOf } from "@/lib/canvas/cardColors";
 import { useCardMenuStore } from "@/store/useCardMenuStore";
 import {
   ArrowLeft,
@@ -476,7 +477,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
               ? "border-andros-warning/60 ring-2 ring-andros-warning/25 z-20"
               : "border-andros-border z-10 hover:border-andros-border-active"
         }`
-      : `w-full rounded-2xl bg-andros-card border shadow-card-light dark:shadow-card-dark p-4 spring-micro ${
+      : `relative w-full rounded-2xl bg-andros-card border shadow-card-light dark:shadow-card-dark p-4 spring-micro ${
           isSelected
             ? "border-andros-accent ring-1 ring-andros-accent/40"
             : hasAlert
@@ -495,6 +496,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
   return (
     <motion.div
       data-node-id={node.id}
+      data-card-color={cardColorOf(node) ?? undefined}
       // Clarity: notas, fichas, fórmulas y chats IA nunca se graban (título incluido).
       data-clarity-mask="true"
       initial={variant === "canvas" && full ? { scale: 0.85, opacity: 0 } : false}
@@ -561,7 +563,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
               useCardMenuStore.getState().openMenu({ x: r.left, y: r.bottom + 4, nodeId: node.id });
             }}
             className={`pointer-events-auto hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-primary hover:bg-andros-border/40 active:scale-[0.96] spring-micro ${quietControl}`}
-            title="Acciones: copiar, cortar, eliminar"
+            title="Acciones: color, copiar, cortar, eliminar"
             aria-label="Acciones de la ficha"
             aria-haspopup="menu"
           >

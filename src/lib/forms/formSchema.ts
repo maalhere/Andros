@@ -21,6 +21,7 @@ import type {
 import type { FormFieldDef, FormTemplate } from "@/types/forms";
 import { normalizeAreaName } from "@/lib/cde/areas";
 import { sanitizeResolution } from "@/lib/cde/resolution";
+import { cardAppearance } from "@/lib/canvas/cardColors";
 
 export const FORM_FIELD_TYPES: FormFieldType[] = [
   "text",
@@ -396,6 +397,7 @@ export function sanitizeFormSheet(raw: unknown): FormSheetPayload {
     ...(r.aiFilled === true ? { aiFilled: true } : {}),
     ...(area ? { area } : {}),
     ...(resolution ? { resolution } : {}),
+    ...cardAppearance(raw),
   };
 }
 

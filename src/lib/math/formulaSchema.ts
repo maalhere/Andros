@@ -10,6 +10,7 @@
 
 import type { FormulaSheetPayload, FormulaSourceBinding, FormulaVariable } from "@/types/workspace";
 import { toFieldKey } from "@/lib/forms/formSchema";
+import { cardAppearance } from "@/lib/canvas/cardColors";
 import {
   compileFormula,
   evaluateCompiled,
@@ -208,6 +209,7 @@ export function sanitizeFormulaSheet(raw: unknown): FormulaSheetPayload {
     variables: sanitizeVariables(r.variables),
     ...(description ? { description } : {}),
     ...(r.aiGenerated === true ? { aiGenerated: true } : {}),
+    ...cardAppearance(raw),
   };
 }
 

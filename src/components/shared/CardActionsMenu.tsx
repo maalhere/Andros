@@ -8,11 +8,13 @@ import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useCanvasReadOnly } from "@/store/useCollabStore";
 import { copyCards, cutCards, pasteClipboard } from "@/lib/canvas/clipboardActions";
 import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
+import { cardColorOf } from "@/lib/canvas/cardColors";
+import { CardColorPicker } from "./CardColorPicker";
 import { Kbd, useModKey } from "./Kbd";
 
 // ============================================================================
-// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Copiar · Cortar · Pegar · Eliminar)
-// ↑↓ para moverse, Esc o un clic fuera para cerrar. En solo lectura solo queda
+// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Color · Copiar · Cortar · Pegar · Eliminar)
+// Flechas para moverse, Esc o un clic fuera para cerrar. En solo lectura solo queda
 // «Copiar»; «Pegar» aparece cuando hay algo en el portapapeles. «Eliminar»
 // deja el aviso con «Deshacer» (mismo atajo: Supr con la ficha seleccionada).
 // ============================================================================
@@ -30,6 +32,10 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const readOnly = useCanvasReadOnly();
   const hasClipboard = useWorkspaceStore((s) => s.clipboard !== null);
   const nodeExists = useWorkspaceStore((s) => s.nodes.some((n) => n.id === menu.nodeId));
+  const color = useWorkspaceStore((s) => {
+    const node = s.nodes.find((n) => n.id === menu.nodeId);
+    return node ? cardColorOf(node) : null;
+  });
   const mod = useModKey();
   const ref = useRef<HTMLDivElement>(null);
 
@@ -93,11 +99,12 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
       close();
       return;
     }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const forward = e.key === "ArrowDown" || e.key === "ArrowRight";
+    if (!forward && e.key !== "ArrowUp" && e.key !== "ArrowLeft") return;
     e.preventDefault();
-    const buttons = [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+    const buttons = [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]') ?? [])];
     const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const step = e.key === "ArrowDown" ? 1 : -1;
+    const step = forward ? 1 : -1;
     buttons[(current + step + buttons.length) % buttons.length]?.focus();
   };
 
@@ -135,6 +142,17 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
           </span>
         </button>
       ))}
+      {nodeId && nodeExists && !readOnly && (
+        <CardColorPicker
+          itemRole="menuitemradio"
+          value={color}
+          onPick={(next) => {
+            close();
+            useWorkspaceStore.getState().setCardsColor([nodeId], next);
+          }}
+          className="mt-1 pt-1 border-t border-andros-border"
+        />
+      )}
     </div>
   );
 };

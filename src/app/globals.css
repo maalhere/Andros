@@ -738,3 +738,41 @@
     scrollbar-width: none;
   }
 }
+/* ==========================================
+   COLOR DE LAS FICHAS (paleta editorial)
+   Cada tono se define una vez por motor y solo se usa como riel lateral y
+   tinte muy leve: el texto de la ficha sigue en AA (verify:selection lo mide).
+   Fuera de @layer para ganar a las utilidades bg-* de la tarjeta.
+   ========================================== */
+[data-card-color="clay"] { --card-tone: #B4553A; }
+[data-card-color="ochre"] { --card-tone: #A87B22; }
+[data-card-color="sage"] { --card-tone: #4F6B58; }
+[data-card-color="teal"] { --card-tone: #2F6F78; }
+[data-card-color="slate"] { --card-tone: #4A6080; }
+[data-card-color="plum"] { --card-tone: #7A4B6B; }
+[data-card-color="graphite"] { --card-tone: #5E5B55; }
+
+html.dark [data-card-color="clay"] { --card-tone: #E08A6D; }
+html.dark [data-card-color="ochre"] { --card-tone: #D9B05C; }
+html.dark [data-card-color="sage"] { --card-tone: #8DB39A; }
+html.dark [data-card-color="teal"] { --card-tone: #6FB3BC; }
+html.dark [data-card-color="slate"] { --card-tone: #8FA8CC; }
+html.dark [data-card-color="plum"] { --card-tone: #C193B2; }
+html.dark [data-card-color="graphite"] { --card-tone: #A5A29B; }
+
+[data-node-id][data-card-color] {
+  background-color: color-mix(in srgb, var(--card-tone) 5%, var(--surface-card));
+}
+[data-node-id][data-card-color]::before {
+  content: "";
+  position: absolute;
+  inset-block: 16px;
+  left: -1px;
+  width: 4px;
+  border-radius: 0 4px 4px 0;
+  background-color: var(--card-tone);
+  pointer-events: none;
+}
+.card-swatch {
+  background-color: var(--card-tone);
+}

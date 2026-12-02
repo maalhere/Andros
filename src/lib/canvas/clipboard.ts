@@ -15,6 +15,7 @@ import {
   nextResolutionCode,
   resolutionFields,
 } from "@/lib/cde/resolution";
+import { NODE_PAYLOAD_KEYS, isNodeArchetype } from "@/lib/canvas/nodePayload";
 import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 
 /** Copia profunda de una ficha tal como estaba al copiarla o cortarla. */
@@ -249,22 +250,11 @@ export function clipboardStoragePaths(clipboard: CardClipboard | null): Set<stri
 // Persistencia en la pestaña
 // ----------------------------------------------------------------------------
 
-const PAYLOAD_KEYS: Record<EngineeringNodeData["type"], string> = {
-  "file-node": "fileData",
-  "sketch-note-node": "sketchNoteData",
-  "calc-latex-node": "calcLatexData",
-  "resource-link-node": "resourceLinkData",
-  "code-lab-node": "codeLabData",
-  "ai-chat-node": "aiChatData",
-  "form-sheet-node": "formSheetData",
-  "formula-sheet-node": "formulaSheetData",
-};
-
 function isCard(value: unknown): value is CardSnapshot {
   if (!value || typeof value !== "object") return false;
   const card = value as Record<string, unknown>;
   const position = card.position as Record<string, unknown> | undefined;
-  const payloadKey = PAYLOAD_KEYS[card.type as EngineeringNodeData["type"]];
+  const payloadKey = isNodeArchetype(card.type) ? NODE_PAYLOAD_KEYS[card.type] : undefined;
   return (
     typeof card.id === "string" &&
     typeof card.title === "string" &&

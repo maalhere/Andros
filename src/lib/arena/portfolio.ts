@@ -7,6 +7,7 @@
 import type { EngineeringNodeData, NodeArchetype, NodeConnection } from "@/types/workspace";
 import type { PortfolioSnapshot, PortfolioSnapshotNode } from "@/types/arena";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { isNodeArchetype } from "@/lib/canvas/nodePayload";
 
 const MAX_NODES = 40;
 const MODEL_EXTENSIONS = new Set(["stl", "obj", "3mf", "step", "stp", "gx", "gcode", "ply", "glb", "gltf"]);
@@ -77,17 +78,6 @@ export function snapshotFromCanvas(
   );
 }
 
-const VALID_TYPES: NodeArchetype[] = [
-  "file-node",
-  "sketch-note-node",
-  "calc-latex-node",
-  "resource-link-node",
-  "code-lab-node",
-  "ai-chat-node",
-  "form-sheet-node",
-  "formula-sheet-node",
-];
-
 /** Instantánea de otro espacio guardado en Supabase (lectura con RLS del dueño). */
 export async function snapshotFromCloudWorkspace(workspaceId: string, workspaceName: string): Promise<PortfolioSnapshot | null> {
   const supabase = getSupabaseBrowserClient();
@@ -99,7 +89,7 @@ export async function snapshotFromCloudWorkspace(workspaceId: string, workspaceN
   if (nodesRes.error) return null;
   type Row = { id: string; type: string; title: string | null; position_x: number; position_y: number; payload: Record<string, unknown> | null };
   const nodes: MinimalNode[] = ((nodesRes.data ?? []) as Row[])
-    .filter((r) => VALID_TYPES.includes(r.type as NodeArchetype))
+    .filter((r) => isNodeArchetype(r.type))
     .map((r) => {
       const payload = r.payload ?? {};
       const ext = typeof payload.extension === "string" ? payload.extension.toLowerCase() : undefined;

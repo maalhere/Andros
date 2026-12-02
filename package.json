@@ -17,6 +17,7 @@
     "verify:microsoft": "esbuild scripts/verify-microsoft-calendar.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-microsoft-calendar.cjs --log-level=warning && node .next/cache/verify-microsoft-calendar.cjs",
     "verify:brand": "esbuild scripts/verify-brand-hygiene.ts --bundle --platform=node --format=cjs --external:typescript --outfile=.next/cache/verify-brand-hygiene.cjs --log-level=warning && node .next/cache/verify-brand-hygiene.cjs",
     "verify:billing": "esbuild scripts/verify-billing.ts --bundle --platform=node --format=cjs --external:next --outfile=.next/cache/verify-billing.cjs --log-level=warning && node .next/cache/verify-billing.cjs",
+    "verify:selection": "esbuild scripts/verify-selection.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-selection.cjs --log-level=warning && node .next/cache/verify-selection.cjs",
     "verify:cde":"esbuild scripts/verify-cde.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-cde.cjs --log-level=warning && node .next/cache/verify-cde.cjs",
     "desktop:dev":"node electron/dev.cjs",
     "desktop:build": "node electron/build-printer.cjs && electron-builder --win --publish never"
