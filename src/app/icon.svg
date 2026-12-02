@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Andros">
+  <title>Andros</title>
+  <!-- Marca oficial de doble chevrón (src/components/brand/AndrosMark.tsx) sobre el fondo Obsidian Monolith. -->
+  <rect width="32" height="32" rx="7" fill="#0D0E11"/>
+  <g transform="translate(3.2 3.2) scale(0.8)" fill="none" stroke-linejoin="miter" stroke-miterlimit="4" stroke-linecap="butt">
+    <polyline points="4.5,20.8 16,9.3 27.5,20.8" stroke="#EDEDEF" stroke-width="5.5"/>
+    <polyline points="10.5,25.3 16,19.8 21.5,25.3" stroke="#C95A3B" stroke-width="3.6"/>
+  </g>
+</svg>
