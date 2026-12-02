@@ -134,6 +134,7 @@ npm run build          # compilación de producción (incluye verificación de t
 | `npm run verify:oracle-actions` | Acciones tipadas del Oráculo: validación, vista previa obligatoria, permisos y deshacer en un paso |
 | `npm run verify:permissions` | Permisos por ficha: niveles, «Solo llenar», fugas (IA, sala, portapapeles, calendario) y SQL §24 |
 | `npm run verify:printers` | Adaptadores de impresoras, guardián del puente, anti-SSRF y telemetría |
+| `npm run verify:while-away` | «¿Qué pasó mientras no estabas?»: intervalo, lista blanca de fichas, citas obligatorias, cuota y permiso de columnas §18 |
 
 ### App de escritorio (Windows)
 

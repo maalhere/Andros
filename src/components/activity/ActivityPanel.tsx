@@ -23,6 +23,7 @@ import { ACTIVITY_SETUP_HINT, ActivitySetupError, listActivity } from "@/lib/act
 import { relativeTimeEs } from "@/lib/comments/commentModel";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
 import { springOrInstant } from "@/lib/motion";
+import { WhileAwayCard } from "./WhileAwayCard";
 import { ProfileAvatar, SetupNotice } from "@/components/social/SocialDialog";
 
 // ============================================================================
@@ -162,6 +163,7 @@ const Panel: React.FC<{ reduced: boolean }> = ({ reduced }) => {
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-4">
+          {user && workspaceId && status !== "setup-missing" && <WhileAwayCard />}
           {!user || !workspaceId ? (
             <p className="text-xs text-andros-muted">
               Inicia sesión y abre un espacio en la nube para ver qué cambió en sus fichas.

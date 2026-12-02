@@ -1295,7 +1295,7 @@ grant execute on function public.get_public_workspace(text) to anon, authenticat
 -- columna `public_share_token` se oculta con privilegios por columna y el
 -- dueño la lee o la cambia únicamente con las dos funciones de abajo.
 -- IMPORTANTE: si en el futuro se añade una columna a `workspaces` que la app
--- deba leer, agrégala también a este GRANT.
+-- deba leer, agrégala también a este GRANT (las de áreas tienen el suyo en §18).
 revoke select on public.workspaces from anon, authenticated;
 grant select (
   id, owner_id, name, created_at, updated_at, canvas_strokes, folder, public_share_enabled
@@ -1489,6 +1489,12 @@ alter table public.workspaces add constraint workspaces_work_areas_shape
 alter table public.workspaces drop constraint if exists workspaces_owner_work_area_len;
 alter table public.workspaces add constraint workspaces_owner_work_area_len
   check (char_length(owner_work_area) <= 32);
+
+-- (Bloque 4) §9 oculta `public_share_token` con permisos por columna, asi que las
+-- columnas de areas necesitan el suyo para que los miembros las lean (la RLS de
+-- workspaces sigue decidiendo que filas). Va aqui porque nacen en esta seccion:
+-- si alguna vez reejecutas §9 suelta, ejecuta tambien esta linea.
+grant select (work_areas, owner_work_area) on public.workspaces to authenticated;
 
 create table if not exists public.workspace_chat_messages (
   id              uuid primary key default gen_random_uuid(),

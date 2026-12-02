@@ -85,6 +85,13 @@ export default function PrivacidadPage() {
           visita a cada espacio para marcar lo nuevo; solo la ves tú.
         </li>
         <li>
+          <strong>«¿Qué pasó mientras no estabas?»</strong>: solo al pulsar el botón, nuestro servidor
+          lee con tu sesión esos extractos y los mensajes del chat que ya puedes ver, de otras
+          personas y desde tu última visita, y los envía con sus nombres visibles a Google Gemini
+          para resumirlos. No incluye fichas restringidas, mensajes enlazados a ellas ni mensajes
+          programados que aún no llegan a su hora. No guardamos ni el texto enviado ni el resumen.
+        </li>
+        <li>
           <strong>Comentarios del tablero</strong>: guardamos el texto de cada comentario, la
           tarjeta a la que está anclado (si la hay), tu identificador, el nombre visible con el que
           lo firmaste, la fecha y si está resuelto. Solo los ven el dueño y los miembros de ese

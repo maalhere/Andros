@@ -99,7 +99,8 @@ export default function CookiesPage() {
             </tr>
             <tr>
               <td>
-                Almacenamiento de sesión: portapapeles de fichas (<code>andros.clipboard</code>)
+                Almacenamiento de sesión: fecha de tu visita anterior a cada espacio (
+                <code>andros:visit</code>) y portapapeles de fichas (<code>andros.clipboard</code>)
               </td>
               <td>
                 Solo si copias o cortas una ficha: pegarla, también en otro espacio. Se queda en tu

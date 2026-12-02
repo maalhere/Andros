@@ -533,6 +533,22 @@ select rls_test.ok('tras borrar una restringida, nadie más las ve', not exists 
 select rls_test.login_service();
 select rls_test.ok('sin ficha no hay formulario', public.read_form(repeat('e', 64)) is null and public.submit_form(repeat('e', 64), '{"f1":"x"}') = 'closed');
 
+-- ----------------------------------------------------------------------------
+-- 9. §18: las áreas del espacio se leen; el token público sigue oculto
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.allowed('el dueño define las áreas', $$update public.workspaces set work_areas = '["Obra"]', owner_work_area = 'Diseño' where id = 'b0000000-0000-4000-8000-000000000001'$$);
+select rls_test.ok('y las lee', (select work_areas = '["Obra"]' and owner_work_area = 'Diseño' from public.workspaces where id = 'b0000000-0000-4000-8000-000000000001'));
+select rls_test.denied('pero el token público no se lee de la tabla', $$select public_share_token from public.workspaces$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.ok('un miembro «Solo lectura» lee las áreas', (select work_areas = '["Obra"]' from public.workspaces where id = 'b0000000-0000-4000-8000-000000000001'));
+select rls_test.denied('un miembro no lee el token', $$select public_share_token from public.workspaces$$);
+select rls_test.denied('ni cambia las áreas', $$update public.workspaces set work_areas = '["X"]' where id = 'b0000000-0000-4000-8000-000000000001'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('un ajeno no ve el espacio', not exists (select 1 from public.workspaces where id = 'b0000000-0000-4000-8000-000000000001'));
+select rls_test.login_anon();
+select rls_test.denied('anon no lee las áreas', $$select work_areas from public.workspaces$$);
+
 -- Borrar el espacio entero sigue funcionando (cascadas y disparadores).
 select rls_test.login('a0000000-0000-4000-8000-000000000001');
 select rls_test.ok('se puede restringir otra vez', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role', '[]') is not null);

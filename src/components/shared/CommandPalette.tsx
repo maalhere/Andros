@@ -56,6 +56,8 @@ import { chooseExperienceMode } from "@/lib/billing/entitlements";
 import { useIsExpert, useSettingsStore } from "@/store/useSettingsStore";
 import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
 import { openActivityPanel } from "@/components/activity/ActivityPanel";
+import { loadWhileAway } from "@/lib/activity/whileAwayClient";
+import { useActivityStore } from "@/store/useActivityStore";
 import { useSocialStore } from "@/store/useSocialStore";
 import { useCommentsStore } from "@/store/useCommentsStore";
 import { useCalendarStore } from "@/store/useCalendarStore";
@@ -334,6 +336,17 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
         keywords: "actividad historial cambios quien edito registro",
         icon: <History className="w-4 h-4" />,
         run: openActivityPanel,
+      },
+      {
+        id: "while-away",
+        group: "Acciones",
+        label: "¿Qué pasó mientras no estaba?",
+        keywords: "resumen novedades ausencia ponerme al dia que cambio mientras no estuve",
+        icon: <Sparkles className="w-4 h-4" />,
+        run: () => {
+          openActivityPanel();
+          if (useActivityStore.getState().whileAway.status !== "ready") void loadWhileAway();
+        },
       },
       {
         id: "google-calendar",
