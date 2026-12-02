@@ -360,3 +360,68 @@ export function insertSheetBatch(
   requestAnimationFrame(() => focusNodeOnScreen(nodes[0].id));
   return nodes.map((n) => n.id);
 }
+
+// ----------------------------------------------------------------------------
+// Operaciones de llenado: «actualizar existentes» vs «crear nuevas»
+// ----------------------------------------------------------------------------
+
+export interface SheetUpdateOperation {
+  /** Ficha del lienzo actual que se modifica en su sitio. */
+  nodeId: string;
+  patch: (data: FormSheetPayload) => Partial<FormSheetPayload> | null;
+}
+
+export interface SheetCreateOperation {
+  /** Plantilla que el usuario marcó explícitamente en «Crear fichas nuevas». */
+  templateId: string;
+  title: string;
+  data: FormSheetPayload;
+  group: string;
+}
+
+export interface SheetOperationsOutcome {
+  /** nodeIds realmente actualizados. */
+  updated: string[];
+  /** Operaciones descartadas: la ficha ya no existe en el lienzo (no se recrea). */
+  missing: string[];
+  /** ids de los nodos nuevos, en el orden de `createNew` aceptado. */
+  created: string[];
+  /** Plantillas aceptadas (en el mismo orden que `created`). */
+  createdTemplateIds: string[];
+}
+
+/**
+ * Regla estricta del llenado con IA:
+ *   · cada `updateExisting` solo toca la ficha con ese `nodeId` y jamás crea
+ *     un nodo (si ya no está en el lienzo, se descarta);
+ *   · solo se crean fichas para plantillas de `allowedTemplateIds` (las que el
+ *     usuario marcó), exactamente una por plantilla.
+ */
+export function applySheetOperations(
+  updateExisting: readonly SheetUpdateOperation[],
+  createNew: readonly SheetCreateOperation[],
+  allowedTemplateIds: ReadonlySet<string>
+): SheetOperationsOutcome {
+  const outcome: SheetOperationsOutcome = { updated: [], missing: [], created: [], createdTemplateIds: [] };
+  const seenNodes = new Set<string>();
+  for (const op of updateExisting) {
+    if (seenNodes.has(op.nodeId)) continue;
+    seenNodes.add(op.nodeId);
+    if (!getSheet(op.nodeId)) {
+      outcome.missing.push(op.nodeId);
+      continue;
+    }
+    patchFormSheet(op.nodeId, op.patch);
+    outcome.updated.push(op.nodeId);
+  }
+
+  const seenTemplates = new Set<string>();
+  const accepted = createNew.filter((op) => {
+    if (!allowedTemplateIds.has(op.templateId) || seenTemplates.has(op.templateId)) return false;
+    seenTemplates.add(op.templateId);
+    return true;
+  });
+  outcome.created = insertSheetBatch(accepted.map(({ title, data, group }) => ({ title, data, group })));
+  outcome.createdTemplateIds = accepted.map((op) => op.templateId);
+  return outcome;
+}

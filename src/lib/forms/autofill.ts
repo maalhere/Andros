@@ -8,6 +8,12 @@
 //   · comprobación anti-invención: un número, fecha o texto que no aparece en
 //     la información original se marca `needsReview` para que el usuario lo
 //     confirme (p. ej. «próxima cita en 1 semana» → fecha calculada → revisar).
+//   · valores plausibles para campos vacíos: se CONSERVAN marcados «Revisar»
+//     (nunca se vacían); los rellenos genéricos («N/A», «Sin dato») se rechazan;
+//   · fichas existentes: lo que el usuario ya escribió se conserva salvo que
+//     la información pida cambiarlo explícitamente;
+//   · `updateExisting` (por `nodeId`) y `createNew` (por `templateId`) van
+//     separados: actualizar nunca crea nodos y solo lo marcado crea fichas.
 // ============================================================================
 
 import type { FormFieldType, FormFieldValue } from "@/types/workspace";
@@ -17,8 +23,6 @@ import type { OracleIssue } from "@/types/oracle";
 export const AUTOFILL_MAX_RAW_CHARS = 8000;
 /** Fichas distintas que se pueden pedir de una vez. */
 export const AUTOFILL_MAX_REQUEST_SHEETS = 6;
-/** Fichas que puede devolver (un mismo formato puede repetirse: p. ej. 2 pacientes). */
-export const AUTOFILL_MAX_RESULT_SHEETS = 8;
 export const AUTOFILL_MAX_FIELDS = 40;
 /** (Sprint 24) Resumen de los nodos conectados a las fichas del lienzo. */
 export const AUTOFILL_MAX_CONTEXT_CHARS = 3000;
@@ -29,21 +33,40 @@ export interface AutofillFieldSchema {
   type: Exclude<FormFieldType, "photo">;
   unit?: string;
   options?: string[];
+  /**
+   * Solo en fichas ya existentes: el valor que el usuario ya escribió. Se
+   * conserva salvo que la información pida cambiarlo de forma explícita.
+   */
+  current?: FormFieldValue;
 }
 
 export interface AutofillSheetSchema {
-  /** «F1», «F2»… (formato de la librería) o «C1», «C2»… (ficha ya en el lienzo). */
+  /** «F1», «F2»… (plantilla → ficha nueva) o «C1», «C2»… (ficha ya en el lienzo). */
   ref: string;
   title: string;
   category: string;
-  /** `true` si es una ficha que ya está en el lienzo (solo se llena una vez). */
+  /** `true` si es una ficha que ya está en el lienzo (se actualiza, nunca se copia). */
   existing: boolean;
+  /** Ficha existente: id del nodo del lienzo que se actualiza. */
+  nodeId?: string;
+  /** Ficha nueva: id de la plantilla de la que se crea. */
+  templateId?: string;
+  /** `@Área` de la ficha existente (contexto para valores plausibles). */
+  area?: string;
   fields: AutofillFieldSchema[];
 }
 
+/** Operación «actualizar ficha existente» (se identifica por `nodeId`). */
+export type AutofillUpdateSchema = AutofillSheetSchema & { existing: true; nodeId: string };
+/** Operación «crear ficha nueva» (se identifica por `templateId`). */
+export type AutofillCreateSchema = AutofillSheetSchema & { existing: false; templateId: string };
+
 export interface AutofillRequestBody {
   rawText: string;
-  sheets: AutofillSheetSchema[];
+  /** Fichas del lienzo que se actualizan en su sitio (0 nodos nuevos). */
+  updateExisting: AutofillUpdateSchema[];
+  /** Plantillas marcadas explícitamente: cada una crea exactamente 1 ficha. */
+  createNew: AutofillCreateSchema[];
   /** Fecha local del usuario (AAAA-MM-DD) para resolver «mañana», «en 1 semana»… */
   today: string;
   /** (Sprint 24) Resumen de los nodos conectados (también son datos válidos). */
@@ -53,6 +76,7 @@ export interface AutofillRequestBody {
 
 export interface AutofillValue {
   value: FormFieldValue;
+  /** `true` = valor inferido/plausible o dudoso: se muestra «Revisar». */
   needsReview: boolean;
 }
 
@@ -63,8 +87,22 @@ export interface AutofillSheetResult {
   values: Record<string, AutofillValue>;
 }
 
+export interface AutofillUpdateResult extends AutofillSheetResult {
+  nodeId: string;
+}
+
+export interface AutofillCreateResult extends AutofillSheetResult {
+  templateId: string;
+}
+
+export interface AutofillResult {
+  updateExisting: AutofillUpdateResult[];
+  createNew: AutofillCreateResult[];
+  notes: string;
+}
+
 export type AutofillResponse =
-  | { ok: true; sheets: AutofillSheetResult[]; notes: string; model: string }
+  | ({ ok: true; model: string } & AutofillResult)
   | { ok: false; issue: OracleIssue };
 
 // ----------------------------------------------------------------------------
@@ -181,64 +219,142 @@ function coerceValue(
       return { value: truthy, needsReview: false };
     }
     case "select": {
-      const text = typeof raw === "string" ? normalize(raw).trim() : "";
-      const option = field.options?.find((o) => normalize(o).trim() === text);
-      return option ? { value: option, needsReview: false } : { value: "", needsReview: true };
+      const options = field.options ?? [];
+      if (options.length === 0) return null;
+      const text = typeof raw === "string" ? normalize(raw).trim() : typeof raw === "number" ? String(raw) : "";
+      const exact = options.find((o) => normalize(o).trim() === text);
+      if (exact) return { value: exact, needsReview: !textIsGrounded(exact, sourceNorm, sourceNumbers) };
+      // Opción parecida («pendiente de pago» → «Pendiente»); si no, la primera
+      // opción válida. Nunca un valor fuera de la lista; siempre «Revisar».
+      const loose = text ? options.find((o) => text.includes(normalize(o).trim()) || normalize(o).includes(text)) : undefined;
+      return { value: loose ?? options[0], needsReview: true };
     }
     default: {
       const text = typeof raw === "string" ? raw.trim().slice(0, field.type === "textarea" ? 2000 : 300) : "";
       if (!text) return null;
+      // Relleno genérico («N/A», «Sin dato», «Lorem ipsum»…) no es un valor útil.
+      if (isPlaceholderText(text)) return { value: "", needsReview: true };
       return { value: text, needsReview: !textIsGrounded(text, sourceNorm, sourceNumbers) };
     }
   }
 }
 
-/** Valida la respuesta del modelo contra lo que se pidió. */
+const PLACEHOLDER_PATTERN =
+  /^(n\/?a|n\.a\.?|na|nd|n\/d|s\/d|-+|_+|\.+|\?+|x+|tbd|todo|pendiente de dato|sin datos?|sin informacion|no aplica|no especificad[oa]|no disponible|desconocid[oa]|ninguno|valor|texto|ejemplo|placeholder|lorem ipsum.*)$/;
+
+/** `true` si el texto es un relleno genérico sin información. */
+export function isPlaceholderText(text: string): boolean {
+  return PLACEHOLDER_PATTERN.test(normalize(text).replace(/\s+/g, " ").trim());
+}
+
+const hasValue = (v: FormFieldValue | undefined): boolean =>
+  v !== undefined && v !== null && v !== false && !(typeof v === "string" && v.trim() === "");
+
+const sameValue = (a: FormFieldValue | undefined, b: FormFieldValue): boolean =>
+  typeof a === "string" && typeof b === "string" ? normalize(a).trim() === normalize(b).trim() : a === b;
+
+/** Valida los valores de una ficha contra su esquema. */
+function sanitizeValues(
+  schema: AutofillSheetSchema,
+  valuesRaw: Record<string, unknown>,
+  source: string,
+  sourceNorm: string,
+  sourceNumbers: number[]
+): Record<string, AutofillValue> {
+  const values: Record<string, AutofillValue> = {};
+  for (const field of schema.fields) {
+    if (!(field.key in valuesRaw)) continue;
+    const entry = valuesRaw[field.key];
+    const wrapped = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>) : null;
+    const coerced = coerceValue(field, wrapped ? wrapped.value : entry, source, sourceNorm, sourceNumbers);
+    const userValue = schema.existing && hasValue(field.current);
+    if (userValue) {
+      // Respeto a lo que el usuario ya escribió: solo se cambia si la
+      // información lo dice de forma explícita (valor anclado en el texto).
+      if (!coerced || coerced.needsReview || !hasValue(coerced.value) || sameValue(field.current, coerced.value)) continue;
+      values[field.key] = { value: coerced.value, needsReview: wrapped?.needsReview === true };
+      continue;
+    }
+    if (!coerced) {
+      if (wrapped?.needsReview === true) values[field.key] = { value: null, needsReview: true };
+      continue;
+    }
+    // Un valor plausible (no anclado en el texto) se CONSERVA marcado «Revisar».
+    values[field.key] = { value: coerced.value, needsReview: coerced.needsReview || wrapped?.needsReview === true };
+  }
+  return values;
+}
+
+const cleanGroup = (v: unknown) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, 60) : "");
+
+/**
+ * Valida la respuesta del modelo contra lo que se pidió. Garantías:
+ *   · `updateExisting` solo contiene fichas pedidas como existentes, cada una
+ *     UNA vez y con el `nodeId` de la petición (nunca uno que diga el modelo);
+ *   · `createNew` contiene exactamente 1 resultado por plantilla marcada, con
+ *     el `templateId` de la petición; ninguna plantilla no pedida;
+ *   · toda ficha pedida vuelve (vacía si el modelo la omitió).
+ * Acepta la forma nueva ({updateExisting, createNew}) y la antigua ({sheets}).
+ */
 export function sanitizeAutofillResult(
   raw: unknown,
-  sheets: AutofillSheetSchema[],
+  requested: { updateExisting: readonly AutofillSheetSchema[]; createNew: readonly AutofillSheetSchema[] },
   source: string
-): { sheets: AutofillSheetResult[]; notes: string } {
+): AutofillResult {
   const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const list = Array.isArray(root.sheets) ? root.sheets : [];
-  const byRef = new Map(sheets.map((s) => [s.ref, s]));
+  const list = [
+    ...(Array.isArray(root.updateExisting) ? root.updateExisting : []),
+    ...(Array.isArray(root.createNew) ? root.createNew : []),
+    ...(Array.isArray(root.sheets) ? root.sheets : []),
+  ];
+  const updates = new Map(
+    requested.updateExisting.filter((s) => s.existing && s.nodeId).map((s) => [s.ref, s] as const)
+  );
+  const creates = new Map(
+    requested.createNew.filter((s) => !s.existing && s.templateId).map((s) => [s.ref, s] as const)
+  );
   const sourceNorm = normalize(source);
   const sourceNumbers = numbersInText(source);
-  const usedExisting = new Set<string>();
-  const results: AutofillSheetResult[] = [];
+  const byRef = new Map<string, AutofillSheetResult>();
 
   for (const item of list) {
-    if (results.length >= AUTOFILL_MAX_RESULT_SHEETS) break;
     if (!item || typeof item !== "object") continue;
     const r = item as Record<string, unknown>;
-    const schema = byRef.get(typeof r.ref === "string" ? r.ref.trim() : "");
-    if (!schema) continue;
-    if (schema.existing) {
-      if (usedExisting.has(schema.ref)) continue;
-      usedExisting.add(schema.ref);
-    }
+    const ref = typeof r.ref === "string" ? r.ref.trim() : "";
+    const schema = updates.get(ref) ?? creates.get(ref);
+    // Ref desconocida o repetida → se descarta (nada de copias inesperadas).
+    if (!schema || byRef.has(ref)) continue;
     const valuesRaw = r.values && typeof r.values === "object" ? (r.values as Record<string, unknown>) : {};
-    const values: Record<string, AutofillValue> = {};
-    for (const field of schema.fields) {
-      if (!(field.key in valuesRaw)) continue;
-      const entry = valuesRaw[field.key];
-      const wrapped = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>) : null;
-      const coerced = coerceValue(field, wrapped ? wrapped.value : entry, source, sourceNorm, sourceNumbers);
-      if (!coerced) {
-        if (wrapped?.needsReview === true) values[field.key] = { value: null, needsReview: true };
-        continue;
-      }
-      values[field.key] = { value: coerced.value, needsReview: coerced.needsReview || wrapped?.needsReview === true };
-    }
-    const group = typeof r.group === "string" ? r.group.replace(/\s+/g, " ").trim().slice(0, 60) : "";
-    results.push({ ref: schema.ref, group: group || "Lote", values });
+    byRef.set(ref, {
+      ref,
+      group: cleanGroup(r.group) || "Lote",
+      values: sanitizeValues(schema, valuesRaw, source, sourceNorm, sourceNumbers),
+    });
   }
 
+  const fallbackGroup = byRef.values().next().value?.group ?? "Lote";
+  const resultFor = (ref: string): AutofillSheetResult => byRef.get(ref) ?? { ref, group: fallbackGroup, values: {} };
   const notes = typeof root.notes === "string" ? root.notes.replace(/\s+/g, " ").trim().slice(0, 300) : "";
-  return { sheets: results, notes };
+  return {
+    updateExisting: [...updates.values()].map((s) => ({ ...resultFor(s.ref), nodeId: s.nodeId as string })),
+    createNew: [...creates.values()].map((s) => ({ ...resultFor(s.ref), templateId: s.templateId as string })),
+    notes,
+  };
 }
 
 /** Fecha local AAAA-MM-DD. */
 export function localIsoDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Texto del botón principal: dice exactamente qué va a pasar. */
+export function autofillActionLabel(existing: number, created: number): string {
+  if (existing > 0 && created > 0) {
+    return `Llenar ${plural(existing, "existente", "existentes")} y crear ${plural(created, "nueva", "nuevas")}`;
+  }
+  if (existing > 0) return `Llenar ${plural(existing, "ficha existente", "fichas existentes")}`;
+  if (created > 0) return `Crear y llenar ${plural(created, "ficha nueva", "fichas nuevas")}`;
+  return "Elige qué fichas llenar";
 }

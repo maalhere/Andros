@@ -115,6 +115,10 @@ import {
 import { PLAN_LIMITS } from "@/lib/billing/planLimits";
 import { parseClipboard } from "@/lib/canvas/clipboard";
 import { revokeLocalFileUrl, useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { autofillActionLabel, isPlaceholderText, sanitizeAutofillResult } from "@/lib/forms/autofill";
+import { applyAutofillResult, buildAutofillPayload } from "@/lib/forms/autofillClient";
+import { applySheetOperations } from "@/lib/forms/formActions";
+import type { FormTemplate } from "@/types/forms";
 
 let passed = 0;
 let failed = 0;
@@ -1016,6 +1020,208 @@ section("9. Tutorial de inicio por cuenta (Sprint 24)");
     "Preferencia de la nube válida o descartada",
     sanitizeTutorialStatus({ status: "skipped", at: T0 }) === "skipped" && sanitizeTutorialStatus("completed") === "completed" && sanitizeTutorialStatus({ status: "x" }) === null
   );
+}
+
+// ----------------------------------------------------------------------------
+section("Llenado con IA: fichas existentes vs. fichas nuevas y valores plausibles");
+// ----------------------------------------------------------------------------
+{
+  // En Node no hay requestAnimationFrame (se usa para enfocar la ficha nueva).
+  const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number };
+  g.requestAnimationFrame ??= () => 0;
+  const store = () => useWorkspaceStore.getState();
+  const sheetOf = (id: string) => store().nodes.find((n): n is FormSheetEngineeringNode => n.id === id && n.type === "form-sheet-node");
+  const fieldOf = (id: string, key: string) => sheetOf(id)?.formSheetData.fields.find((f) => f.fieldKey === key);
+
+  const sheetA: FormSheetEngineeringNode = {
+    id: "sheet-a",
+    type: "form-sheet-node",
+    title: "Control de obra",
+    codeTag: "FICHA",
+    position: { x: 0, y: 0 },
+    updatedAt: "Ahora mismo",
+    formSheetData: {
+      templateId: "tpl-obra",
+      category: "Obra",
+      area: "Logística",
+      attachments: [],
+      fields: [
+        { id: "a1", fieldKey: "estado", label: "Estado", type: "select", options: ["Pendiente", "En curso", "Listo"], value: "" },
+        { id: "a2", fieldKey: "responsable", label: "Responsable", type: "text", value: "Ana" },
+        { id: "a3", fieldKey: "fecha_entrega", label: "Fecha de entrega", type: "date", value: "" },
+        { id: "a4", fieldKey: "presupuesto", label: "Presupuesto", type: "number", unit: "MXN", value: null },
+        { id: "a5", fieldKey: "observaciones", label: "Observaciones", type: "textarea", value: "" },
+        { id: "a6", fieldKey: "aprobado", label: "Aprobado", type: "checkbox", value: false },
+      ],
+    },
+  };
+  const sheetB: FormSheetEngineeringNode = {
+    ...sheetA,
+    id: "sheet-b",
+    title: "Otra ficha",
+    position: { x: 600, y: 0 },
+    formSheetData: { ...sheetA.formSheetData, area: undefined, fields: sheetA.formSheetData.fields.map((f) => ({ ...f, value: f.type === "checkbox" ? false : f.type === "number" ? null : "" })) },
+  };
+  const template: FormTemplate = {
+    id: "tpl-pedido",
+    title: "Pedido de materiales",
+    category: "Compras",
+    updatedAt: 0,
+    fields: [
+      { id: "d1", fieldKey: "material", label: "Material", type: "text" },
+      { id: "d2", fieldKey: "cantidad", label: "Cantidad", type: "number", unit: "piezas" },
+      { id: "d3", fieldKey: "prioridad", label: "Prioridad", type: "select", options: ["Baja", "Media", "Alta"] },
+    ],
+  };
+  const otherTemplate: FormTemplate = { ...template, id: "tpl-otro", title: "Otro formato" };
+  store().hydrateWorkspace([JSON.parse(JSON.stringify(sheetA)), JSON.parse(JSON.stringify(sheetB))], []);
+  const noteId = store().aiCreateNode({ type: "sketch-note-node", title: "Nota", position: { x: 1200, y: 0 } });
+
+  // 1) Payload separado
+  const onlyExisting = { updateExisting: [sheetOf("sheet-a") as FormSheetEngineeringNode], createNew: [] as FormTemplate[] };
+  const payload = buildAutofillPayload(onlyExisting);
+  check(
+    "Payload: solo fichas existentes → updateExisting 1 (por nodeId), createNew vacío",
+    payload.updateExisting.length === 1 && payload.updateExisting[0].nodeId === "sheet-a" && payload.createNew.length === 0,
+    payload
+  );
+  check(
+    "Payload: la ficha existente envía su @Área y lo ya escrito («Ana»)",
+    payload.updateExisting[0].area === "Logística" && payload.updateExisting[0].fields.find((f) => f.key === "responsable")?.current === "Ana"
+  );
+  check(
+    "Botón dice exactamente qué ocurrirá",
+    autofillActionLabel(2, 0) === "Llenar 2 fichas existentes" &&
+      autofillActionLabel(1, 1) === "Llenar 1 existente y crear 1 nueva" &&
+      autofillActionLabel(0, 1) === "Crear y llenar 1 ficha nueva",
+    [autofillActionLabel(2, 0), autofillActionLabel(1, 1), autofillActionLabel(0, 1)]
+  );
+
+  // 2) Solo existentes: el modelo intenta crear y duplicar → se ignora
+  const text = "Revisar la obra, presupuesto 45000";
+  const requested = {
+    updateExisting: payload.updateExisting,
+    createNew: [] as ReturnType<typeof buildAutofillPayload>["createNew"],
+  };
+  const sanitized = sanitizeAutofillResult(
+    {
+      updateExisting: [
+        {
+          ref: "C1",
+          nodeId: "sheet-b", // el modelo no decide el nodo
+          group: "Obra norte",
+          values: {
+            estado: { value: "Urgente", needsReview: true },
+            responsable: { value: "Carlos Méndez", needsReview: true },
+            fecha_entrega: { value: "2026-12-15", needsReview: true },
+            presupuesto: { value: 45000, needsReview: false },
+            observaciones: { value: "Verificar avance de cimentación y limpieza del área", needsReview: true },
+            aprobado: { value: true, needsReview: true },
+          },
+        },
+        { ref: "C1", group: "dup", values: { observaciones: "copia" } },
+        { ref: "C9", group: "x", values: {} },
+      ],
+      createNew: [{ ref: "F1", templateId: "tpl-pedido", group: "x", values: { material: "Cemento" } }],
+      notes: "Se sugirieron fecha y estado.",
+    },
+    requested,
+    text
+  );
+  check(
+    "Servidor: 1 sola actualización con el nodeId de la petición y 0 fichas nuevas",
+    sanitized.updateExisting.length === 1 && sanitized.updateExisting[0].nodeId === "sheet-a" && sanitized.createNew.length === 0,
+    sanitized
+  );
+  const vals = sanitized.updateExisting[0].values;
+  check("Plausible «select»: siempre una opción válida y marcada «Revisar»", ["Pendiente", "En curso", "Listo"].includes(String(vals.estado?.value)) && vals.estado?.needsReview === true, vals.estado);
+  check("Plausible «date»: se conserva (no se vacía) y se marca «Revisar»", vals.fecha_entrega?.value === "2026-12-15" && vals.fecha_entrega.needsReview === true, vals.fecha_entrega);
+  check("Dato real del mensaje (presupuesto 45000) sin «Revisar»", vals.presupuesto?.value === 45000 && vals.presupuesto.needsReview === false, vals.presupuesto);
+  check("Plausible «textarea» se conserva con «Revisar»", typeof vals.observaciones?.value === "string" && (vals.observaciones.value as string).length > 10 && vals.observaciones.needsReview === true, vals.observaciones);
+  check("Plausible «checkbox» es booleano", typeof vals.aprobado?.value === "boolean", vals.aprobado);
+  check("Lo ya escrito por el usuario («Ana») no se pisa con un valor sugerido", !("responsable" in vals), vals.responsable);
+
+  const before = store().nodes.length;
+  const outcome = applyAutofillResult(sanitized, onlyExisting);
+  check("Cliente: solo existentes → 0 fichas nuevas y mismo número de nodos", outcome.created === 0 && store().nodes.length === before && outcome.updated === 1, { outcome, before, after: store().nodes.length });
+  check("Cliente: la ficha A se actualiza en su sitio", fieldOf("sheet-a", "presupuesto")?.value === 45000 && fieldOf("sheet-a", "responsable")?.value === "Ana" && sheetOf("sheet-a")?.formSheetData.aiFilled === true);
+  check("Cliente: los sugeridos quedan marcados «Revisar»", fieldOf("sheet-a", "fecha_entrega")?.needsReview === true && fieldOf("sheet-a", "presupuesto")?.needsReview === undefined);
+  check("Cliente: la ficha B (no elegida) queda intacta", JSON.stringify(sheetOf("sheet-b")?.formSheetData.fields) === JSON.stringify(sheetB.formSheetData.fields));
+  check("Cliente: la nota del lienzo sigue igual", Boolean(store().nodes.find((n) => n.id === noteId)));
+
+  // Un resultado con un nodeId que no se pidió no toca nada
+  const rogue = applyAutofillResult(
+    { updateExisting: [{ ref: "C1", nodeId: "sheet-b", group: "x", values: { observaciones: { value: "Hack", needsReview: false } } }], createNew: [{ ref: "F1", templateId: "tpl-pedido", group: "x", values: {} }], notes: "" },
+    onlyExisting
+  );
+  check("Cliente: nodeId o plantilla no pedidos se ignoran (0 cambios, 0 nodos)", rogue.updated === 0 && rogue.created === 0 && store().nodes.length === before && fieldOf("sheet-b", "observaciones")?.value === "");
+
+  // Cambio explícito: el mensaje pide otro responsable
+  const explicit = sanitizeAutofillResult(
+    { updateExisting: [{ ref: "C1", group: "Obra", values: { responsable: { value: "Luis", needsReview: false } } }] },
+    requested,
+    "Cambiar el responsable a Luis"
+  );
+  check("Si el mensaje pide cambiar un campo escrito, sí se actualiza", explicit.updateExisting[0].values.responsable?.value === "Luis", explicit.updateExisting[0].values);
+
+  // Una ficha existente borrada antes de aplicar no se recrea
+  const gone = applySheetOperations([{ nodeId: "no-existe", patch: () => ({ aiFilled: true }) }], [], new Set());
+  check("Una ficha existente que ya no está en el lienzo no se recrea", gone.updated.length === 0 && gone.missing[0] === "no-existe" && store().nodes.length === before);
+
+  // 3) Fichas nuevas: exactamente 1 por plantilla marcada
+  const withNew = { updateExisting: [] as FormSheetEngineeringNode[], createNew: [template] };
+  const newPayload = buildAutofillPayload(withNew);
+  const created = sanitizeAutofillResult(
+    {
+      createNew: [
+        { ref: "F1", group: "Pedido cemento", values: { material: "Cemento gris 50 kg", cantidad: 40, prioridad: "alta" } },
+        { ref: "F1", group: "Repetida", values: { material: "Otra" } },
+        { ref: "F2", group: "No pedida", values: {} },
+      ],
+      notes: "",
+    },
+    newPayload,
+    "Pedir cemento"
+  );
+  check("Servidor: plantilla marcada → exactamente 1 resultado con su templateId", created.createNew.length === 1 && created.createNew[0].templateId === "tpl-pedido" && created.updateExisting.length === 0, created);
+  check("«select» con mayúsculas distintas → la opción exacta de la lista", created.createNew[0].values.prioridad?.value === "Alta", created.createNew[0].values.prioridad);
+  check("«number» plausible sin unidad en el texto se conserva con «Revisar»", created.createNew[0].values.cantidad?.value === 40 && created.createNew[0].values.cantidad.needsReview === true);
+  const beforeNew = store().nodes.length;
+  const newOutcome = applyAutofillResult(created, withNew);
+  check("Cliente: seleccionar 1 plantilla crea exactamente 1 ficha nueva", newOutcome.created === 1 && store().nodes.length === beforeNew + 1, { newOutcome, beforeNew, after: store().nodes.length });
+
+  // Sin plantillas marcadas, nada se crea aunque la respuesta traiga createNew
+  const none = sanitizeAutofillResult({ createNew: [{ ref: "F1", templateId: "tpl-otro", group: "x", values: {} }] }, requested, "x");
+  check("Sin plantillas marcadas el servidor devuelve createNew vacío", none.createNew.length === 0);
+  const forced = applySheetOperations([], [{ templateId: otherTemplate.id, title: "X", data: { templateId: otherTemplate.id, category: "X", fields: [], attachments: [] }, group: "x" }], new Set());
+  check("Cliente: una plantilla no marcada no crea nodos", forced.created.length === 0 && store().nodes.length === beforeNew + 1);
+
+  // 4) Valores plausibles: tipos y rellenos genéricos
+  const types = sanitizeAutofillResult(
+    {
+      createNew: [
+        {
+          ref: "F1",
+          group: "x",
+          values: { material: { value: "N/A", needsReview: true }, cantidad: "doce", prioridad: { value: "Crítica", needsReview: true } },
+        },
+      ],
+    },
+    newPayload,
+    "x"
+  );
+  const tv = types.createNew[0].values;
+  check("Relleno genérico («N/A») se rechaza y queda «Revisar»", tv.material?.value === "" && tv.material.needsReview === true, tv.material);
+  check("«number» no numérico no se acepta como texto", tv.cantidad?.value === null, tv.cantidad);
+  check("«select» fuera de la lista → opción válida existente con «Revisar»", ["Baja", "Media", "Alta"].includes(String(tv.prioridad?.value)) && tv.prioridad?.needsReview === true, tv.prioridad);
+  check("isPlaceholderText detecta «Sin dato» y «Lorem ipsum» pero no un valor real", isPlaceholderText("Sin dato") && isPlaceholderText("Lorem ipsum dolor") && !isPlaceholderText("Cemento gris"));
+
+  const routeSrc = fs.readFileSync(path.join(process.cwd(), "src/app/api/oracle/autofill/route.ts"), "utf8");
+  check(
+    "Prompt del servidor: datos reales primero, plausibles después, respeto a lo escrito y transparencia",
+    /DATOS REALES PRIMERO/.test(routeSrc) && /VALORES PLAUSIBLES/.test(routeSrc) && /RESPETO A LO YA ESCRITO/.test(routeSrc) && /TRANSPARENCIA/.test(routeSrc)
+  );
+  store().hydrateWorkspace([], []);
 }
 
 console.log(`\n${passed} correctas · ${failed} fallidas`);
