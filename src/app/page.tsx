@@ -198,7 +198,7 @@ export default function AndrosWorkspacePage() {
       <Toaster />
       <ShortcutsGuideModal />
 
-      {/* Tutorial de inicio de 5 pasos: solo para cada cuenta nueva (o que aún no lo hizo); se repite desde ⋯, ? o ⌘K */}
+      {/* Tutorial de inicio de 4 pasos: solo para cada cuenta nueva (o que aún no lo hizo); se repite desde ⋯, ? o ⌘K */}
       <OnboardingTour isMobile={isMobile} />
 
       {/* Portada: entrada para quien no tiene sesión, o al pulsar el logo de Andros */}

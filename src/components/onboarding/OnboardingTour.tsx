@@ -3,7 +3,7 @@
 import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AlarmClock, ArrowLeft, ArrowRight, LayoutTemplate, MessagesSquare, Network, Wand2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, LayoutTemplate, MessagesSquare, Network, Wand2 } from "lucide-react";
 import { hasSeenOnboarding, ONBOARDING_STEP_COUNT, useOnboardingStore } from "@/store/useOnboardingStore";
 import { shouldAutoStartTutorial } from "@/lib/onboarding/tutorialState";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
@@ -71,25 +71,17 @@ const STEPS: TourStep[] = [
         "Conecta una ficha a un @Área u otra ficha y pulsa «Llenar desde nodos»: copia área, responsable y fechas sin gastar IA. Para el resto, «Llenar con IA» o el Oráculo.",
     },
   },
-  {
-    target: "pending",
-    icon: <AlarmClock className="w-4 h-4" aria-hidden="true" />,
-    title: "Alertas y pendientes (Rojo → Verde)",
-    body: {
-      desktop:
-        "Con el reloj creas una alarma en un paso: Hoy, Mañana o En 3 días, con su @Área. Edita cualquier pendiente con el lápiz y pásalo a Verde al cerrarlo: el historial guarda quién y cuándo.",
-      mobile:
-        "Crea una alarma en un paso (Hoy, Mañana, En 3 días) y edita cualquier pendiente con el lápiz. Al cerrarlo pasa a Verde y queda el historial.",
-    },
-  },
+  // (feat/onboarding-short) «Alertas y pendientes» y «Chat por @Área» eran dos
+  // pasos sobre lo mismo: coordinarse con el equipo. Ahora es uno solo (4 pasos).
   {
     target: "chat",
     icon: <MessagesSquare className="w-4 h-4" aria-hidden="true" />,
-    title: "Chat por @Área y colaboración",
+    title: "Chat, alertas y equipo",
     body: {
       desktop:
-        "En el chat escribe @Logística (o cualquier área) para avisar a todo su equipo, o @IA para reportar un cambio y que lo evalúe. Invita a tu equipo desde Compartir.",
-      mobile: "En el chat menciona @Área para avisar a su equipo o @IA para reportar un cambio. Invita a tu equipo desde Compartir.",
+        "En el chat escribe @Logística (o cualquier área) para avisar a su equipo, o @IA para reportar un cambio. Con el reloj creas una alarma (Hoy, Mañana, En 3 días) que pasa de Rojo a Verde al cerrarla. Invita a tu equipo desde Compartir.",
+      mobile:
+        "Menciona @Área en el chat para avisar a su equipo o @IA para reportar un cambio. Crea alarmas que pasan de Rojo a Verde al cerrarlas e invita a tu equipo desde Compartir.",
     },
   },
 ];
