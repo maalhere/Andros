@@ -24,7 +24,17 @@ import { useCanvasReadOnly } from "@/store/useCollabStore";
 import { useCardMenuStore } from "@/store/useCardMenuStore";
 import { collectUpstreamContext } from "@/lib/canvas/contextGraph";
 import { belongsToText } from "@/lib/canvas/clipboardActions";
-import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
+import { deleteNodesWithUndo } from "@/lib/canvas/undoable";
+import {
+  addToSelection,
+  boundsOf,
+  moveGroup,
+  nodesInMarquee,
+  primarySelectedId,
+  rectFromPoints,
+  type Rect,
+} from "@/lib/canvas/selection";
+import { SelectionBar } from "./SelectionBar";
 import {
   Bounds,
   buildPressureOutline,
@@ -60,6 +70,11 @@ const FALLBACK_NODE_SIZE: Size = { width: 320, height: 200 };
 
 /** Radio (px) dentro del cual un puerto "atrae" el cable como un imán. */
 const MAGNET_RADIUS = 36;
+
+const NO_DRAG: ReadonlySet<string> = new Set();
+
+/** Paso (px del lienzo) al mover un grupo con las flechas sin cuadrícula. */
+const NUDGE_STEP = 8;
 
 /** Movimiento mínimo (px) para considerar que el usuario está arrastrando. */
 const DRAG_THRESHOLD = 5;
@@ -350,7 +365,7 @@ const ConnectionPopover: React.FC<ConnectionPopoverProps> = ({
 export const SpatialCanvas: React.FC = () => {
   const nodes = useWorkspaceStore((s) => s.nodes);
   const connections = useWorkspaceStore((s) => s.connections);
-  const updateNodePosition = useWorkspaceStore((s) => s.updateNodePosition);
+  const updateNodePositions = useWorkspaceStore((s) => s.updateNodePositions);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const canvasTransform = useWorkspaceStore((s) => s.canvasTransform);
   const setCanvasTransform = useWorkspaceStore((s) => s.setCanvasTransform);
@@ -362,7 +377,8 @@ export const SpatialCanvas: React.FC = () => {
 
   const connectingFrom = useWorkspaceStore((s) => s.connectingFrom);
   const selectedConnectionId = useWorkspaceStore((s) => s.selectedConnectionId);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
+  const selectedNodeIds = useWorkspaceStore((s) => s.selectedNodeIds);
+  const selectedNodeId = useWorkspaceStore(primarySelectedId);
 
   // Nodo IA seleccionado → se resaltan los cables que alimentan su contexto.
   const feedingEdgeIds = useMemo(() => {
@@ -389,7 +405,10 @@ export const SpatialCanvas: React.FC = () => {
   const eraseCanvasStrokes = useWorkspaceStore((s) => s.eraseCanvasStrokes);
   const undoCanvasInk = useWorkspaceStore((s) => s.undoCanvasInk);
 
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  /** Fichas que se están arrastrando ahora mismo (una o todo el grupo). */
+  const [draggingIds, setDraggingIds] = useState<ReadonlySet<string>>(NO_DRAG);
+  /** Recuadro de selección en curso, en coordenadas del lienzo. */
+  const [marquee, setMarquee] = useState<Rect | null>(null);
   /** Paneo con el botón central (rueda): muestra la mano cerrada. */
   const [isMiddlePanning, setIsMiddlePanning] = useState(false);
   /** Animación suave de cámara (Zoom Extents). */
@@ -403,7 +422,20 @@ export const SpatialCanvas: React.FC = () => {
 
   const mainRef = useRef<HTMLElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
-  const dragOffset = useRef<Point>({ x: 0, y: 0 });
+  /** Arrastre de fichas: de dónde salió cada una y desde qué punto se tiró. */
+  const nodeDrag = useRef<{
+    starts: Map<string, Point>;
+    anchorId: string;
+    origin: Point;
+    press: Point;
+    moved: boolean;
+    /** Clic sin arrastrar sobre una ficha del grupo: queda solo esa. */
+    collapseTo: string | null;
+  } | null>(null);
+  /** Recuadro: punto de partida y lo que ya estaba seleccionado. */
+  const marqueeStart = useRef<{ pointerId: number; origin: Point; press: Point; base: string[]; moved: boolean } | null>(
+    null
+  );
   const panStart = useRef<Point>({ x: 0, y: 0 });
   /** Gesto de conexión en curso: dónde se presionó y si ya se arrastró. */
   const connectPress = useRef<{ x: number; y: number; moved: boolean; active: boolean }>({
@@ -505,6 +537,8 @@ export const SpatialCanvas: React.FC = () => {
       if (e.key === "Escape") {
         if (connectingFrom) cancelConnecting();
         if (selectedConnectionId) selectConnection(null);
+        // Con un diálogo abierto, Esc es suyo.
+        else if (selectedNodeIds.length > 1 && !document.querySelector('[aria-modal="true"]')) selectNode(null);
         return;
       }
 
@@ -519,11 +553,11 @@ export const SpatialCanvas: React.FC = () => {
         return;
       }
 
-      // Supr borra la ficha seleccionada (con «Deshacer»). Solo con el foco en
-      // el lienzo o en la propia ficha: nunca detrás de un diálogo abierto.
+      // Supr borra lo seleccionado (con «Deshacer»). Solo con el foco en el
+      // lienzo, en una ficha elegida o en su barra: nunca detrás de un diálogo.
       if (
         (e.key === "Delete" || e.key === "Backspace") &&
-        selectedNodeId &&
+        selectedNodeIds.length > 0 &&
         !readOnly &&
         !isTypingTarget(e.target) &&
         !e.ctrlKey &&
@@ -531,11 +565,14 @@ export const SpatialCanvas: React.FC = () => {
         !e.altKey
       ) {
         const target = e.target as HTMLElement | null;
+        const cardId = target?.closest?.("[data-node-id]")?.getAttribute("data-node-id");
         const onCanvas =
-          target === document.body || Boolean(target?.closest?.(`[data-node-id="${CSS.escape(selectedNodeId)}"]`));
+          target === document.body ||
+          Boolean(target?.closest?.("[data-selection-bar]")) ||
+          (cardId != null && selectedNodeIds.includes(cardId));
         if (!onCanvas) return;
         e.preventDefault();
-        deleteNodeWithUndo(selectedNodeId);
+        deleteNodesWithUndo(selectedNodeIds);
       }
     };
 
@@ -544,7 +581,8 @@ export const SpatialCanvas: React.FC = () => {
   }, [
     connectingFrom,
     selectedConnectionId,
-    selectedNodeId,
+    selectedNodeIds,
+    selectNode,
     cancelConnecting,
     selectConnection,
     removeConnection,
@@ -845,14 +883,52 @@ export const SpatialCanvas: React.FC = () => {
       return;
     }
 
-    // Herramienta Puntero (V): arrastrar el nodo.
-    const point = toCanvasPoint(e.clientX, e.clientY);
-    setDraggingNodeId(node.id);
-    dragOffset.current = {
-      x: point.x - node.position.x,
-      y: point.y - node.position.y,
-    };
+    // Herramienta Puntero (V): arrastrar la ficha, o el grupo al que pertenece.
+    const selected = useWorkspaceStore.getState().selectedNodeIds;
+    const inGroup = selected.length > 1 && selected.includes(node.id);
+    beginNodeDrag(e, inGroup ? selected : [node.id], node.id, inGroup ? node.id : null);
     e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const beginNodeDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    ids: readonly string[],
+    anchorId: string,
+    collapseTo: string | null
+  ) => {
+    const wanted = new Set(ids);
+    const starts = new Map(nodes.filter((n) => wanted.has(n.id)).map((n) => [n.id, n.position] as const));
+    if (starts.size === 0) return;
+    nodeDrag.current = {
+      starts,
+      anchorId,
+      origin: toCanvasPoint(e.clientX, e.clientY),
+      press: { x: e.clientX, y: e.clientY },
+      moved: false,
+      collapseTo,
+    };
+    setDraggingIds(new Set(starts.keys()));
+  };
+
+  /** Asa «Mover juntas» de la barra contextual. */
+  const handleGroupMovePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 || selectedNodeIds.length === 0) return;
+    e.stopPropagation();
+    beginNodeDrag(e, selectedNodeIds, selectedNodeIds[0], null);
+    try {
+      mainRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Puntero sintético: se sigue sin captura.
+    }
+  };
+
+  const nudgeSelection = (direction: Point) => {
+    const step = snapToGrid ? SNAP_GRID_SIZE : NUDGE_STEP;
+    const wanted = new Set(selectedNodeIds);
+    const starts = new Map(nodes.filter((n) => wanted.has(n.id)).map((n) => [n.id, n.position] as const));
+    updateNodePositions(
+      moveGroup(starts, { x: direction.x * step, y: direction.y * step }, selectedNodeIds[0], snapToGrid ? SNAP_GRID_SIZE : null)
+    );
   };
 
   // Manejadores ESTABLES para las tarjetas memorizadas (React.memo): la
@@ -1023,6 +1099,25 @@ export const SpatialCanvas: React.FC = () => {
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button === 1 || e.button === 2 || isDrawTool) return;
     if (e.target !== e.currentTarget) return;
+
+    // Shift + arrastrar el fondo: recuadro de selección (se suma a lo elegido).
+    if (e.shiftKey && e.button === 0 && !connectingFrom && !isConnectTool) {
+      marqueeStart.current = {
+        pointerId: e.pointerId,
+        origin: toCanvasPoint(e.clientX, e.clientY),
+        press: { x: e.clientX, y: e.clientY },
+        base: useWorkspaceStore.getState().selectedNodeIds,
+        moved: false,
+      };
+      if (selectedConnectionId) selectConnection(null);
+      try {
+        mainRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        // Sin captura el gesto sigue funcionando dentro del lienzo.
+      }
+      return;
+    }
+
     selectNode(null);
     if (selectedConnectionId) selectConnection(null);
 
@@ -1067,7 +1162,8 @@ export const SpatialCanvas: React.FC = () => {
     if (!nodeId && (readOnly || !useWorkspaceStore.getState().clipboard)) return;
 
     e.preventDefault();
-    if (nodeId) selectNode(nodeId);
+    // Dentro del grupo se conserva: el menú actúa sobre toda la selección.
+    if (nodeId && !useWorkspaceStore.getState().selectedNodeIds.includes(nodeId)) selectNode(nodeId);
     useCardMenuStore
       .getState()
       .openMenu({ x: e.clientX, y: e.clientY, nodeId, ...(nodeId ? {} : { pasteAt: point }) });
@@ -1083,6 +1179,17 @@ export const SpatialCanvas: React.FC = () => {
     // Borrador arrastrado: borra todo lo que toque en el camino.
     if (eraserPointer.current === e.pointerId) {
       eraseAt(e.clientX, e.clientY, e.pointerType);
+      return;
+    }
+
+    // Recuadro de selección.
+    const box = marqueeStart.current;
+    if (box && box.pointerId === e.pointerId) {
+      if (!box.moved && Math.hypot(e.clientX - box.press.x, e.clientY - box.press.y) <= DRAG_THRESHOLD) return;
+      box.moved = true;
+      const rect = rectFromPoints(box.origin, toCanvasPoint(e.clientX, e.clientY));
+      setMarquee(rect);
+      useWorkspaceStore.getState().setSelection(addToSelection(box.base, nodesInMarquee(rect, nodes, getSize)));
       return;
     }
 
@@ -1117,15 +1224,42 @@ export const SpatialCanvas: React.FC = () => {
       return;
     }
 
-    if (draggingNodeId) {
-      const point = toCanvasPoint(e.clientX, e.clientY);
-      let nx = point.x - dragOffset.current.x;
-      let ny = point.y - dragOffset.current.y;
-      if (snapToGrid) {
-        nx = Math.round(nx / SNAP_GRID_SIZE) * SNAP_GRID_SIZE;
-        ny = Math.round(ny / SNAP_GRID_SIZE) * SNAP_GRID_SIZE;
+    const drag = nodeDrag.current;
+    if (drag) {
+      if (!drag.moved && Math.hypot(e.clientX - drag.press.x, e.clientY - drag.press.y) > DRAG_THRESHOLD) {
+        drag.moved = true;
       }
-      updateNodePosition(draggingNodeId, nx, ny);
+      // Un grupo espera al umbral: un clic con temblor no debe desplazarlo.
+      if (!drag.moved && drag.starts.size > 1) return;
+      const point = toCanvasPoint(e.clientX, e.clientY);
+      updateNodePositions(
+        moveGroup(
+          drag.starts,
+          { x: point.x - drag.origin.x, y: point.y - drag.origin.y },
+          drag.anchorId,
+          snapToGrid ? SNAP_GRID_SIZE : null
+        )
+      );
+    }
+  };
+
+  /** Termina el arrastre de fichas y el recuadro. */
+  const endDragAndMarquee = (e: React.PointerEvent<HTMLElement>, cancelled: boolean) => {
+    const drag = nodeDrag.current;
+    nodeDrag.current = null;
+    if (drag && !drag.moved && !cancelled && drag.collapseTo && e.button === 0) selectNode(drag.collapseTo);
+    setDraggingIds(NO_DRAG);
+
+    const box = marqueeStart.current;
+    if (!box || box.pointerId !== e.pointerId) return;
+    marqueeStart.current = null;
+    setMarquee(null);
+    if (cancelled) {
+      useWorkspaceStore.getState().setSelection(box.base);
+    } else if (!box.moved && readOnly) {
+      // En solo lectura las fichas no reciben el puntero: Shift + clic por geometría.
+      const hit = [...nodes].reverse().find((n) => isPointInsideNode(n, getSize(n.id), box.origin));
+      if (hit) useWorkspaceStore.getState().toggleNodeSelection(hit.id);
     }
   };
 
@@ -1166,7 +1300,7 @@ export const SpatialCanvas: React.FC = () => {
       }
     }
 
-    setDraggingNodeId(null);
+    endDragAndMarquee(e, false);
     setIsPanningCanvas(false);
   };
 
@@ -1177,7 +1311,7 @@ export const SpatialCanvas: React.FC = () => {
       connectPress.current.active = false;
       cancelConnecting();
     }
-    setDraggingNodeId(null);
+    endDragAndMarquee(e, true);
     setIsPanningCanvas(false);
   };
 
@@ -1207,6 +1341,10 @@ export const SpatialCanvas: React.FC = () => {
 
   const selectedPopover = isDrawTool ? null : getSelectedPopover();
 
+  /** Rectángulo del grupo seleccionado (2 fichas o más): ancla la barra contextual. */
+  const groupBounds =
+    selectedNodeIds.length > 1 && !isDrawTool && !connectingFrom ? boundsOf(selectedNodeIds, nodes, getSize) : null;
+
   // Pinta el primer punto del trazo en cuanto aparece la ruta en vivo.
   useLayoutEffect(() => {
     if (liveInk) updateLivePath();
@@ -1221,7 +1359,7 @@ export const SpatialCanvas: React.FC = () => {
   // Cámara suave: transición corta para la rueda y larga para Zoom Extents.
   // Se desactiva mientras se arrastra, panea o dibuja para que siga al dedo.
   const isDirectManipulation =
-    isPanningCanvas || Boolean(draggingNodeId) || Boolean(liveInk) || Boolean(connectingFrom);
+    isPanningCanvas || draggingIds.size > 0 || Boolean(liveInk) || Boolean(connectingFrom);
   const cameraTransition = isViewAnimating
     ? "380ms cubic-bezier(0.16, 1, 0.3, 1)"
     : isDirectManipulation
@@ -1234,7 +1372,7 @@ export const SpatialCanvas: React.FC = () => {
       ? inkMode === "eraser"
         ? "cursor-cell"
         : "cursor-crosshair"
-      : connectingFrom || isConnectTool
+      : connectingFrom || isConnectTool || marquee
         ? "cursor-crosshair"
         : "cursor-default";
 
@@ -1446,7 +1584,7 @@ export const SpatialCanvas: React.FC = () => {
               key={node.id}
               node={node}
               variant="canvas"
-              isDragging={draggingNodeId === node.id}
+              isDragging={draggingIds.has(node.id)}
               onPointerDownCanvas={onNodePointerDown}
               onPortPointerDown={onPortPointerDown}
               showPorts={Boolean(connectingFrom) || isConnectTool}
@@ -1483,6 +1621,23 @@ export const SpatialCanvas: React.FC = () => {
           )}
         </svg>
 
+        {/* Recuadro de selección (Shift + arrastrar) */}
+        {marquee && (
+          <div
+            aria-hidden="true"
+            className="absolute pointer-events-none rounded-lg border-andros-accent bg-andros-accent/10"
+            style={{
+              left: marquee.x,
+              top: marquee.y,
+              width: marquee.width,
+              height: marquee.height,
+              zIndex: 36,
+              borderWidth: 1.5 / canvasTransform.scale,
+              borderStyle: "dashed",
+            }}
+          />
+        )}
+
         {/* Cursores en vivo de los compañeros de la sala */}
         <CollabCursorsLayer scale={canvasTransform.scale} />
 
@@ -1512,6 +1667,22 @@ export const SpatialCanvas: React.FC = () => {
           </div>
         )}
       </div>
+
+      {groupBounds && !marquee && (
+        <SelectionBar
+          ids={selectedNodeIds}
+          screenRect={{
+            x: groupBounds.x * canvasTransform.scale + canvasTransform.x,
+            y: groupBounds.y * canvasTransform.scale + canvasTransform.y,
+            width: groupBounds.width * canvasTransform.scale,
+            height: groupBounds.height * canvasTransform.scale,
+          }}
+          viewport={{ width: window.innerWidth, height: window.innerHeight }}
+          readOnly={readOnly}
+          onMovePointerDown={handleGroupMovePointerDown}
+          onNudge={nudgeSelection}
+        />
+      )}
     </main>
   );
 };

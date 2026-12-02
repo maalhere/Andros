@@ -1,14 +1,15 @@
 "use client";
 
-import React, { useEffect, useLayoutEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ClipboardPaste, Copy, Scissors, Trash2 } from "lucide-react";
 import { useCardMenuStore, type CardMenuRequest } from "@/store/useCardMenuStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useCanvasReadOnly } from "@/store/useCollabStore";
 import { copyCards, cutCards, pasteClipboard } from "@/lib/canvas/clipboardActions";
-import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
-import { cardColorOf } from "@/lib/canvas/cardColors";
+import { deleteNodesWithUndo, recolorWithUndo } from "@/lib/canvas/undoable";
+import { menuTargets } from "@/lib/canvas/selection";
+import { useCommonCardColor } from "@/hooks/useCommonCardColor";
 import { CardColorPicker } from "./CardColorPicker";
 import { Kbd, useModKey } from "./Kbd";
 
@@ -32,10 +33,12 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const readOnly = useCanvasReadOnly();
   const hasClipboard = useWorkspaceStore((s) => s.clipboard !== null);
   const nodeExists = useWorkspaceStore((s) => s.nodes.some((n) => n.id === menu.nodeId));
-  const color = useWorkspaceStore((s) => {
-    const node = s.nodes.find((n) => n.id === menu.nodeId);
-    return node ? cardColorOf(node) : null;
-  });
+  // Sobre una ficha de la selección, el menú actúa en toda la selección.
+  const [targets] = useState(() =>
+    menu.nodeId ? menuTargets(useWorkspaceStore.getState().selectedNodeIds, menu.nodeId) : []
+  );
+  const color = useCommonCardColor(targets);
+  const suffix = targets.length > 1 ? ` ${targets.length} fichas` : "";
   const mod = useModKey();
   const ref = useRef<HTMLDivElement>(null);
 
@@ -44,17 +47,17 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const items = [
     ...(nodeId && nodeExists
       ? [
-          { id: "copy", label: "Copiar", keys: [mod, "C"], Icon: Copy, danger: false, run: () => copyCards([nodeId]) },
+          { id: "copy", label: `Copiar${suffix}`, keys: [mod, "C"], Icon: Copy, danger: false, run: () => copyCards(targets) },
           ...(readOnly
             ? []
-            : [{ id: "cut", label: "Cortar", keys: [mod, "X"], Icon: Scissors, danger: false, run: () => cutCards([nodeId]) }]),
+            : [{ id: "cut", label: `Cortar${suffix}`, keys: [mod, "X"], Icon: Scissors, danger: false, run: () => cutCards(targets) }]),
         ]
       : []),
     ...(!readOnly && hasClipboard
       ? [{ id: "paste", label: "Pegar", keys: [mod, "V"], Icon: ClipboardPaste, danger: false, run: () => pasteClipboard(pasteAt) }]
       : []),
     ...(nodeId && nodeExists && !readOnly
-      ? [{ id: "delete", label: "Eliminar", keys: ["Supr"], Icon: Trash2, danger: true, run: () => deleteNodeWithUndo(nodeId) }]
+      ? [{ id: "delete", label: `Eliminar${suffix}`, keys: ["Supr"], Icon: Trash2, danger: true, run: () => deleteNodesWithUndo(targets) }]
       : []),
   ];
 
@@ -148,7 +151,7 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
           value={color}
           onPick={(next) => {
             close();
-            useWorkspaceStore.getState().setCardsColor([nodeId], next);
+            recolorWithUndo(targets, next);
           }}
           className="mt-1 pt-1 border-t border-andros-border"
         />

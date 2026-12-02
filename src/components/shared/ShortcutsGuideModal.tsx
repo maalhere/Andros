@@ -19,7 +19,8 @@ import {
 // Solo lista atajos que existen en el código:
 //   useGlobalShortcuts → ⌘/Ctrl+K, ⌘/Ctrl+C·X·V, V, N, C, D, B, L, M, O, Alt+1…9, Alt+W, ?
 //   SpatialCanvas      → rueda (zoom al cursor), botón central (mover y
-//                        doble clic = encuadrar), Esc, Supr; con el lápiz
+//                        doble clic = encuadrar), Shift+clic, Shift+arrastrar,
+//                        Esc, Supr; con el lápiz
 //                        activo: E (borrador) y ⌘/Ctrl+Z (deshacer trazo).
 // ============================================================================
 
@@ -64,10 +65,12 @@ const useGroups = (): { title: string; rows: Row[] }[] => {
         { keys: ["D"], label: "Dibujo a mano alzada" },
         { keys: ["E"], label: "Borrador o lápiz", note: "con el lápiz activo" },
         { keys: [mod, "Z"], label: "Deshacer el último trazo", note: "con el lápiz activo" },
-        { keys: ["Supr"], label: "Borrar el cable seleccionado" },
-        { keys: [mod, "C"], label: "Copiar la ficha seleccionada" },
-        { keys: [mod, "X"], label: "Cortar la ficha seleccionada" },
-        { keys: [mod, "V"], label: "Pegar la ficha" },
+        { keys: ["Shift", "Clic"], label: "Sumar o quitar una ficha de la selección" },
+        { keys: ["Shift", "Arrastrar"], label: "Seleccionar con un recuadro", note: "desde el fondo del lienzo" },
+        { keys: ["Supr"], label: "Borrar el cable o las fichas seleccionadas" },
+        { keys: [mod, "C"], label: "Copiar las fichas seleccionadas" },
+        { keys: [mod, "X"], label: "Cortar las fichas seleccionadas" },
+        { keys: [mod, "V"], label: "Pegar las fichas" },
       ],
     },
     {

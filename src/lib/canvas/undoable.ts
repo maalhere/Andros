@@ -11,7 +11,8 @@ import {
   type CanvasSnapshot,
 } from "@/store/useWorkspaceStore";
 import { toast } from "@/store/useToastStore";
-import type { EngineeringNodeData } from "@/types/workspace";
+import { cardColorOf } from "@/lib/canvas/cardColors";
+import type { CardColorId, EngineeringNodeData } from "@/types/workspace";
 
 const ws = () => useWorkspaceStore.getState();
 
@@ -32,17 +33,49 @@ const offerUndo = (message: string, snapshot: CanvasSnapshot) =>
     onExpire: () => revokeFiles(snapshot.nodes),
   });
 
+/** Borra una o varias fichas (y sus cables) con un solo «Deshacer». */
+export function deleteNodesWithUndo(ids: readonly string[]): void {
+  const { nodes, connections } = ws();
+  const gone = new Set(ids);
+  const removed = nodes.filter((n) => gone.has(n.id));
+  if (removed.length === 0) return;
+  const snapshot: CanvasSnapshot = {
+    nodes: removed,
+    connections: connections.filter((c) => gone.has(c.fromNodeId) || gone.has(c.toNodeId)),
+  };
+  ws().removeNodes(ids, { keepFileUrl: true });
+  offerUndo(
+    removed.length === 1
+      ? `«${removed[0].title.slice(0, 40)}» eliminado.`
+      : `${removed.length} fichas eliminadas.`,
+    snapshot
+  );
+}
+
 /** Borra un nodo (y sus cables) con opción de deshacer. */
 export function deleteNodeWithUndo(id: string): void {
-  const { nodes, connections } = ws();
-  const node = nodes.find((n) => n.id === id);
-  if (!node) return;
-  const snapshot: CanvasSnapshot = {
-    nodes: [node],
-    connections: connections.filter((c) => c.fromNodeId === id || c.toNodeId === id),
-  };
-  ws().removeNode(id, { keepFileUrl: true });
-  offerUndo(`«${node.title.slice(0, 40)}» eliminado.`, snapshot);
+  deleteNodesWithUndo([id]);
+}
+
+/** Cambia el color; en lote, «Deshacer» devuelve a cada ficha el suyo. */
+export function recolorWithUndo(ids: readonly string[], color: CardColorId | null): void {
+  const wanted = new Set(ids);
+  const before = ws().nodes.filter((n) => wanted.has(n.id)).map((n) => ({ id: n.id, color: cardColorOf(n) }));
+  ws().setCardsColor(ids, color);
+  if (before.length < 2) return;
+  toast({
+    message: `Color cambiado en ${before.length} fichas.`,
+    action: {
+      label: "Deshacer",
+      onAction: () => {
+        for (const previous of before) {
+          const node = ws().nodes.find((n) => n.id === previous.id);
+          // Si alguien la volvió a teñir después, se respeta ese cambio.
+          if (node && cardColorOf(node) === color) ws().setCardsColor([previous.id], previous.color);
+        }
+      },
+    },
+  });
 }
 
 /** Borra todos los trazos de tinta; «Deshacer» usa el propio historial de tinta. */

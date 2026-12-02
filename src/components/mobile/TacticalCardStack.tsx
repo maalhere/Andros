@@ -4,6 +4,7 @@ import React from "react";
 import { ClipboardPaste, Layers } from "lucide-react";
 import { pasteClipboard } from "@/lib/canvas/clipboardActions";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { useTabsBarVisible } from "@/store/useTabsStore";
 import { useIsExpert } from "@/store/useSettingsStore";
 import { NodeArchetype } from "@/types/workspace";
@@ -38,7 +39,7 @@ export const TacticalCardStack: React.FC = () => {
   );
   const isMiniMapVisible = useWorkspaceStore((s) => s.isMiniMapVisible);
   const toggleMiniMap = useWorkspaceStore((s) => s.toggleMiniMap);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
+  const selectedNodeId = useWorkspaceStore(primarySelectedId);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const hasTabs = useTabsBarVisible();
   const starterVisible = useStarterVisible();

@@ -38,6 +38,7 @@ import {
   useOracleStudioStore,
   type StudioMessage,
 } from "@/store/useOracleStudioStore";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { buildOracleCanvasContext } from "@/lib/oracle/buildCanvasContext";
 import { OracleClientError, queryOracle } from "@/lib/oracle/oracleClient";
 import { localReflex } from "@/lib/oracle/localInterpreter";
@@ -154,7 +155,7 @@ const OracleStudio: React.FC = () => {
   const setOracleModalOpen = useWorkspaceStore((s) => s.setOracleModalOpen);
   const nodes = useWorkspaceStore((s) => s.nodes);
   const connections = useWorkspaceStore((s) => s.connections);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
+  const selectedNodeId = useWorkspaceStore(primarySelectedId);
 
   const studio = useOracleStudioStore();
   const { messages, document: doc, chatMode, editorView, mobilePane, linkChoice, isThinking, references, streamingText } = studio;
@@ -275,7 +276,7 @@ const OracleStudio: React.FC = () => {
     setPrompt("");
     st.addMessage({ role: "user", text: clean, mode });
     const ws = useWorkspaceStore.getState();
-    const context = buildOracleCanvasContext(ws.nodes, ws.connections, ws.selectedNodeId, linkedNodeId);
+    const context = buildOracleCanvasContext(ws.nodes, ws.connections, primarySelectedId(ws), linkedNodeId);
 
     // Reflejo local: órdenes simples («ordena el lienzo») se ejecutan al instante, sin gastar IA.
     if (mode === "canvas") {

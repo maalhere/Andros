@@ -23,7 +23,7 @@ function allowEdit(): boolean {
   return false;
 }
 
-/** Copia las fichas indicadas (o la seleccionada). */
+/** Copia las fichas indicadas (o las seleccionadas). */
 export function copyCards(ids?: string[]): boolean {
   const count = ws().copySelectedCards({ ids, workspaceId: activeWorkspaceId() });
   if (count === 0) return false;
@@ -31,7 +31,7 @@ export function copyCards(ids?: string[]): boolean {
   return true;
 }
 
-/** Corta las fichas indicadas (o la seleccionada), con «Deshacer». */
+/** Corta las fichas indicadas (o las seleccionadas), con «Deshacer». */
 export function cutCards(ids?: string[]): boolean {
   if (!allowEdit()) return false;
   const removed = ws().cutSelectedCards({ ids, workspaceId: activeWorkspaceId() });
@@ -97,7 +97,7 @@ export function handleClipboardShortcut(e: KeyboardEvent): boolean {
   const target = e.target instanceof Element ? e.target : null;
   if (target?.closest('[role="dialog"]')) return false;
 
-  const { selectedNodeId, clipboard } = ws();
+  const { selectedNodeIds, clipboard } = ws();
   if (key === "v") {
     // Dentro de una ficha que admite fotos, Ctrl+V pega la imagen.
     if (!clipboard || target?.closest("[data-paste-zone]")) return false;
@@ -105,7 +105,7 @@ export function handleClipboardShortcut(e: KeyboardEvent): boolean {
     pasteClipboard();
     return true;
   }
-  if (!selectedNodeId) return false;
+  if (selectedNodeIds.length === 0) return false;
   e.preventDefault();
   if (key === "c") copyCards();
   else cutCards();

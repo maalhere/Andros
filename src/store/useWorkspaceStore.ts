@@ -51,6 +51,7 @@ import {
 } from "@/lib/canvas/clipboard";
 
 import { withCardColor } from "@/lib/canvas/cardColors";
+import { addToSelection, primarySelectedId, pruneSelection, toggleInSelection } from "@/lib/canvas/selection";
 
 export { createEmptyFormSheetPayload, createEmptyFormulaSheetPayload };
 
@@ -67,7 +68,8 @@ interface WorkspaceState {
   // Datos de Nodos y Conexiones (Compartidos entre PC y Móvil)
   nodes: EngineeringNodeData[];
   connections: NodeConnection[];
-  selectedNodeId: string | null;
+  /** Fichas seleccionadas; la última es la principal (`primarySelectedId`). */
+  selectedNodeIds: string[];
 
   // Conexión interactiva entre nodos
   connectingFrom: ConnectionDraft | null;
@@ -84,11 +86,20 @@ interface WorkspaceState {
   activeMobileSheet: MobileSheetType;
 
   // Acciones de Nodos
+  /** Deja seleccionada solo esta ficha (`null` = ninguna). */
   selectNode: (id: string | null) => void;
+  /** Suma o quita una ficha de la selección (Shift + clic). */
+  toggleNodeSelection: (id: string) => void;
+  /** Reemplaza la selección completa (recuadro). */
+  setSelection: (ids: readonly string[]) => void;
   updateNodePosition: (id: string, x: number, y: number) => void;
+  /** Mueve varias fichas en un solo cambio. */
+  updateNodePositions: (moves: readonly { id: string; x: number; y: number }[]) => void;
   spawnNode: (partial?: SpawnNodeInput) => void;
   /** `keepFileUrl`: no libera el archivo local (para poder «Deshacer»). */
   removeNode: (id: string, options?: RemovalOptions) => void;
+  /** Borra varias fichas (y sus cables) en un solo cambio. */
+  removeNodes: (ids: readonly string[], options?: RemovalOptions) => void;
   runNodeSimulation: (id: string) => void;
   updateNodePayload: (id: string, patch: NodePayloadPatch) => void;
   updateNodeMeta: (id: string, patch: NodeMetaPatch) => void;
@@ -103,7 +114,7 @@ interface WorkspaceState {
   // --------------------------------------------------------------------------
   /** Sobrevive al cambio de espacio: permite pegar en otro lienzo. */
   clipboard: CardClipboard | null;
-  /** Copia las fichas (por defecto, la seleccionada). Devuelve cuántas copió. */
+  /** Copia las fichas (por defecto, las seleccionadas). Devuelve cuántas copió. */
   copySelectedCards: (options?: ClipboardSourceOptions) => number;
   /** Copia y quita las fichas. Devuelve lo quitado (para «Deshacer») o `null`. */
   cutSelectedCards: (options?: ClipboardSourceOptions) => CanvasSnapshot | null;
@@ -216,7 +227,7 @@ export interface RemovalOptions {
 }
 
 export interface ClipboardSourceOptions {
-  /** Fichas concretas; sin ellas se usa la seleccionada. */
+  /** Fichas concretas; sin ellas se usan las seleccionadas. */
   ids?: string[];
   workspaceId?: string;
 }
@@ -1294,7 +1305,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // (INITIAL_NODES / INITIAL_CONNECTIONS quedan como material de demostración.)
   nodes: [],
   connections: [],
-  selectedNodeId: null,
+  selectedNodeIds: [],
 
   connectingFrom: null,
   selectedConnectionId: null,
@@ -1318,7 +1329,37 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // Acciones de Nodos
   // --------------------------------------------------------------------------
 
-  selectNode: (id) => set({ selectedNodeId: id }),
+  selectNode: (id) =>
+    set((state) => {
+      const current = state.selectedNodeIds;
+      const unchanged = id === null ? current.length === 0 : current.length === 1 && current[0] === id;
+      return unchanged ? {} : { selectedNodeIds: id === null ? [] : [id] };
+    }),
+
+  toggleNodeSelection: (id) =>
+    set((state) => ({
+      selectedNodeIds: toggleInSelection(state.selectedNodeIds, id),
+      selectedConnectionId: null,
+    })),
+
+  setSelection: (ids) =>
+    set((state) => {
+      const next = addToSelection([], ids);
+      const current = state.selectedNodeIds;
+      const unchanged = next.length === current.length && next.every((id, i) => id === current[i]);
+      return unchanged ? {} : { selectedNodeIds: next };
+    }),
+
+  updateNodePositions: (moves) =>
+    set((state) => {
+      const byId = new Map(moves.map((m) => [m.id, m]));
+      return {
+        nodes: state.nodes.map((node) => {
+          const move = byId.get(node.id);
+          return move ? { ...node, position: { x: move.x, y: move.y } } : node;
+        }),
+      };
+    }),
 
   updateNodePosition: (id, x, y) =>
     set((state) => ({
@@ -1339,33 +1380,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
       return {
         nodes: [newNode, ...state.nodes],
-        selectedNodeId: id,
+        selectedNodeIds: [id],
         activeMobileSheet: "none",
         connectingFrom: null,
       };
     }),
 
-  removeNode: (id, options) =>
+  removeNode: (id, options) => get().removeNodes([id], options),
+
+  removeNodes: (ids, options) =>
     set((state) => {
-      const target = state.nodes.find((node) => node.id === id);
-      if (target?.type === "file-node" && !options?.keepFileUrl) {
-        revokeLocalFileUrl(target.fileData.downloadUrl);
+      const gone = new Set(ids);
+      if (!state.nodes.some((node) => gone.has(node.id))) return {};
+      for (const node of state.nodes) {
+        if (gone.has(node.id) && node.type === "file-node" && !options?.keepFileUrl) {
+          revokeLocalFileUrl(node.fileData.downloadUrl);
+        }
       }
 
       const remainingConnections = state.connections.filter(
-        (c) => c.fromNodeId !== id && c.toNodeId !== id
+        (c) => !gone.has(c.fromNodeId) && !gone.has(c.toNodeId)
       );
       const selectedStillExists = remainingConnections.some(
         (c) => c.id === state.selectedConnectionId
       );
 
       return {
-        nodes: state.nodes.filter((node) => node.id !== id),
+        nodes: state.nodes.filter((node) => !gone.has(node.id)),
         connections: remainingConnections,
-        selectedNodeId: state.selectedNodeId === id ? null : state.selectedNodeId,
+        selectedNodeIds: pruneSelection(state.selectedNodeIds, (id) => gone.has(id)),
         selectedConnectionId: selectedStillExists ? state.selectedConnectionId : null,
         connectingFrom:
-          state.connectingFrom?.nodeId === id ? null : state.connectingFrom,
+          state.connectingFrom && gone.has(state.connectingFrom.nodeId) ? null : state.connectingFrom,
       };
     }),
 
@@ -1501,7 +1547,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         nodes,
         connections,
-        selectedNodeId: null,
+        selectedNodeIds: [],
         selectedConnectionId: null,
         connectingFrom: null,
       };
@@ -1597,7 +1643,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const newNode = buildNodeFromInput(partial, id, position);
       return {
         nodes: [newNode, ...state.nodes],
-        selectedNodeId: id,
+        selectedNodeIds: [id],
       };
     });
     return id;
@@ -1674,7 +1720,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   aiAnnotateSelected: () =>
     set((state) => {
-      const selected = state.nodes.find((node) => node.id === state.selectedNodeId);
+      const selectedId = primarySelectedId(state);
+      const selected = state.nodes.find((node) => node.id === selectedId);
       if (!selected) return {};
 
       const id = nextUniqueId("node");
@@ -1705,7 +1752,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return {
         nodes: [newNode, ...state.nodes],
         connections: [...state.connections, newConnection],
-        selectedNodeId: id,
+        selectedNodeIds: [id],
       };
     }),
 
@@ -1748,7 +1795,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             : findFreeCanvasPosition(state.nodes),
       };
 
-      if (!anchor) return { nodes: [newNode, ...state.nodes], selectedNodeId: input.position ? id : state.selectedNodeId };
+      if (!anchor) return { nodes: [newNode, ...state.nodes], selectedNodeIds: input.position ? [id] : state.selectedNodeIds };
 
       const auto = resolveAutoPorts(anchor, newNode);
       const label = input.connectionLabel?.trim() || "Referencia de";
@@ -1828,7 +1875,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       // Los nuevos van primero: en el teléfono la pila respeta este orden (prioridad).
       nodes: [...nodes, ...state.nodes],
       connections: [...state.connections, ...connections],
-      selectedNodeId: null,
+      selectedNodeIds: [],
       selectedConnectionId: null,
       connectingFrom: null,
     })),
@@ -1868,7 +1915,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return {
           activeTool: tool,
           connectingFrom: null,
-          selectedNodeId: null,
+          selectedNodeIds: [],
           selectedConnectionId: null,
         };
       }
@@ -2002,8 +2049,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
     set((state) => ({
       nodes: state.nodes.filter((n) => !orphanIds.has(n.id)),
-      selectedNodeId:
-        state.selectedNodeId && orphanIds.has(state.selectedNodeId) ? null : state.selectedNodeId,
+      selectedNodeIds: pruneSelection(state.selectedNodeIds, (id) => orphanIds.has(id)),
       connectingFrom:
         state.connectingFrom && orphanIds.has(state.connectingFrom.nodeId)
           ? null
@@ -2023,7 +2069,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       connections: [],
       canvasStrokes: [],
       inkHistory: [],
-      selectedNodeId: null,
+      selectedNodeIds: [],
       selectedConnectionId: null,
       connectingFrom: null,
     });
@@ -2061,8 +2107,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   clipboard: readStoredClipboard(),
 
   copySelectedCards: (options) => {
-    const { nodes, connections, selectedNodeId } = get();
-    const ids = options?.ids ?? (selectedNodeId ? [selectedNodeId] : []);
+    const { nodes, connections, selectedNodeIds } = get();
+    const ids = options?.ids ?? selectedNodeIds;
     const clipboard = createClipboard("copy", ids, nodes, connections, options?.workspaceId);
     if (!clipboard) return 0;
     retainFileUrls(clipboard);
@@ -2073,7 +2119,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   cutSelectedCards: (options) => {
     const state = get();
-    const ids = options?.ids ?? (state.selectedNodeId ? [state.selectedNodeId] : []);
+    const ids = options?.ids ?? state.selectedNodeIds;
     const clipboard = createClipboard("cut", ids, state.nodes, state.connections, options?.workspaceId);
     if (!clipboard) return null;
     retainFileUrls(clipboard);
@@ -2088,7 +2134,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboard,
       nodes: state.nodes.filter((n) => !cut.has(n.id)),
       connections: state.connections.filter((c) => !touches(c)),
-      selectedNodeId: state.selectedNodeId && cut.has(state.selectedNodeId) ? null : state.selectedNodeId,
+      selectedNodeIds: pruneSelection(state.selectedNodeIds, (id) => cut.has(id)),
       selectedConnectionId: removed.connections.some((c) => c.id === state.selectedConnectionId)
         ? null
         : state.selectedConnectionId,
@@ -2113,7 +2159,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboard: result.clipboard,
       nodes: result.nodes,
       connections: result.connections,
-      selectedNodeId: result.pastedIds.at(-1) ?? null,
+      selectedNodeIds: result.pastedIds,
       selectedConnectionId: null,
       connectingFrom: null,
     });

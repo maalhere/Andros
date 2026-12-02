@@ -397,7 +397,9 @@ export const EngineeringNode = React.memo(function EngineeringNode({
   originPort = null,
 }: EngineeringNodeProps) {
   // Booleano por tarjeta: cambiar la selección solo repinta la anterior y la nueva.
-  const isSelected = useWorkspaceStore((s) => s.selectedNodeId === node.id);
+  const isSelected = useWorkspaceStore((s) => s.selectedNodeIds.includes(node.id));
+  // Los puertos y botones solo se fijan si es la única: en grupo manda la barra.
+  const isSoleSelected = useWorkspaceStore((s) => s.selectedNodeIds.length === 1 && s.selectedNodeIds[0] === node.id);
   const selectNode = useWorkspaceStore((s) => s.selectNode);
   const startConnecting = useWorkspaceStore((s) => s.startConnecting);
   const setActiveMobileSheet = useWorkspaceStore((s) => s.setActiveMobileSheet);
@@ -489,7 +491,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
   // ficha, al enfocarla con el teclado o al seleccionarla. En pantallas táctiles
   // (sin hover) y en la pila móvil se ven siempre.
   const quietControl =
-    variant === "canvas" && !isSelected
+    variant === "canvas" && !isSoleSelected
       ? "pointer-fine:opacity-0 pointer-fine:group-hover/node:opacity-100 pointer-fine:group-focus-within/node:opacity-100"
       : "";
 
@@ -525,14 +527,26 @@ export const EngineeringNode = React.memo(function EngineeringNode({
           : undefined
       }
       onPointerDown={(e) => {
-        selectNode(node.id);
-        if (variant !== "canvas" || !onPointerDownCanvas) return;
+        if (variant !== "canvas" || !onPointerDownCanvas) {
+          selectNode(node.id);
+          return;
+        }
         const target = e.target as HTMLElement;
         if (target.closest(INTERACTIVE_SELECTOR)) {
           // Clic sobre un botón, enlace o campo: no se arrastra el nodo.
+          selectNode(node.id);
           e.stopPropagation();
           return;
         }
+        const ws = useWorkspaceStore.getState();
+        if (e.shiftKey && e.button === 0 && ws.activeTool !== "connect" && !ws.connectingFrom) {
+          // Shift + clic: suma o quita esta ficha, sin arrastrar.
+          e.stopPropagation();
+          ws.toggleNodeSelection(node.id);
+          return;
+        }
+        // Presionar una ficha del grupo lo conserva: puede ser el inicio de un arrastre.
+        if (ws.selectedNodeIds.length < 2 || !ws.selectedNodeIds.includes(node.id)) selectNode(node.id);
         onPointerDownCanvas(e, node);
       }}
       className={containerClasses}
@@ -665,7 +679,7 @@ export const EngineeringNode = React.memo(function EngineeringNode({
         PORT_POSITIONS.map((port) => {
           const isHighlighted = highlightedPort === port;
           const isOrigin = originPort === port;
-          const alwaysVisible = showPorts || isSelected || isHighlighted || isOrigin;
+          const alwaysVisible = showPorts || isSoleSelected || isHighlighted || isOrigin;
 
           return (
             <button

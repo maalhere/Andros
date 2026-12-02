@@ -44,6 +44,7 @@ import { sanitizeAlertEntry } from "@/lib/canvas/impact";
 import { parseImportedConnection, parseImportedNode } from "@/hooks/useCloudSync";
 import { isApplyingRemoteCollab, runAsRemoteCollab } from "./remoteFlag";
 import { isReadOnlySender } from "@/lib/access/memberRoles";
+import { pruneSelection } from "@/lib/canvas/selection";
 
 /** Intervalo mínimo entre dos envíos del mismo nodo (~25 fps). */
 export const NODE_SEND_INTERVAL_MS = 40;
@@ -324,7 +325,7 @@ export function applyRemoteNodeDelete(payload: NodeDeletePayload): void {
         return {
           nodes: state.nodes.filter((n) => n.id !== payload.id),
           connections,
-          selectedNodeId: state.selectedNodeId === payload.id ? null : state.selectedNodeId,
+          selectedNodeIds: pruneSelection(state.selectedNodeIds, (id) => id === payload.id),
           selectedConnectionId: connections.some((c) => c.id === state.selectedConnectionId)
             ? state.selectedConnectionId
             : null,

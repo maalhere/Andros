@@ -9,6 +9,7 @@
 import { estimateNodeHeight, useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { toast } from "@/store/useToastStore";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { freeSlotsForSheets } from "@/lib/forms/formActions";
 import type {
   EngineeringNodeData,
@@ -195,7 +196,7 @@ export interface InsertedFormula {
 
 /** Crea la Ficha de Fórmula sin solapar nada, la cablea con sus fuentes y la enfoca. */
 export function insertFormulaNode(title: string, data: FormulaSheetPayload): InsertedFormula {
-  const { nodes, selectedNodeId } = ws();
+  const { nodes } = ws();
   const draft: FormulaSheetEngineeringNode = {
     id: "tmp",
     type: "formula-sheet-node",
@@ -205,7 +206,7 @@ export function insertFormulaNode(title: string, data: FormulaSheetPayload): Ins
     updatedAt: "Ahora mismo",
     formulaSheetData: data,
   };
-  const sources = pickSourceNodes(data, nodes, selectedNodeId);
+  const sources = pickSourceNodes(data, nodes, primarySelectedId(ws()));
   const [position] = freeSlotsForSheets([estimateNodeHeight(draft)]);
   const id = ws().aiCreateNode({
     type: "formula-sheet-node",

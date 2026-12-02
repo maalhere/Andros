@@ -114,6 +114,7 @@ import {
 } from "@/lib/forms/templateCatalog";
 import { PLAN_LIMITS } from "@/lib/billing/planLimits";
 import { parseClipboard } from "@/lib/canvas/clipboard";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { revokeLocalFileUrl, useWorkspaceStore } from "@/store/useWorkspaceStore";
 
 let passed = 0;
@@ -635,7 +636,7 @@ section("Portapapeles de fichas: copiar, cortar y pegar");
       fields: [{ id: "f1", fieldKey: "estado", label: "Estado", type: "text", value: "Pendiente" }],
     },
   });
-  const sourceId = store().selectedNodeId as string;
+  const sourceId = primarySelectedId(store()) as string;
   const noteId = store().aiCreateNode({ type: "sketch-note-node", title: "Nota", position: { x: 600, y: 200 } });
   store().aiConnectNodes(sourceId, noteId, "Depende de");
   const original = JSON.stringify(find(sourceId));
@@ -655,7 +656,7 @@ section("Portapapeles de fichas: copiar, cortar y pegar");
       copy.formSheetData.category === "Logística" && copy.formSheetData.fields[0].value === "Pendiente",
     copy
   );
-  check("La copia queda seleccionada y sin cables huérfanos", store().selectedNodeId === copyId && store().connections.length === 1);
+  check("La copia queda seleccionada y sin cables huérfanos", primarySelectedId(store()) === copyId && store().connections.length === 1);
   const [secondId] = store().pasteCards({ workspaceId: "ws-a" });
   check("Pegar otra vez sigue escalonando (+64)", find(secondId)?.position.x === 164, find(secondId)?.position);
   store().updateNodePayload(copyId, { category: "Otra" });
@@ -669,7 +670,7 @@ section("Portapapeles de fichas: copiar, cortar y pegar");
   // Cortar
   store().hydrateWorkspace([], []);
   store().spawnNode({ type: "sketch-note-node", title: "A", position: { x: 0, y: 0 }, summary: "Texto intacto" });
-  const aId = store().selectedNodeId as string;
+  const aId = primarySelectedId(store()) as string;
   const bId = store().aiCreateNode({ type: "sketch-note-node", title: "B", position: { x: 600, y: 0 } });
   store().aiConnectNodes(aId, bId, "Afecta a");
   const cutSource = find(aId);

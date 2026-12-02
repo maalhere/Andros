@@ -151,7 +151,7 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
   const nodes = useWorkspaceStore((s) => s.nodes);
   const theme = useWorkspaceStore((s) => s.theme);
   const expert = useIsExpert();
-  const hasSelection = useWorkspaceStore((s) => s.nodes.some((n) => n.id === s.selectedNodeId));
+  const selectedCount = useWorkspaceStore((s) => s.selectedNodeIds.length);
   const hasClipboard = useWorkspaceStore((s) => s.clipboard !== null);
   const mod = useModKey();
   // Sala llena (7.º) o vista invitado: sin acciones que modifiquen el lienzo.
@@ -190,12 +190,12 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
         icon: <StickyNote className="w-4 h-4" />,
         run: () => quickAdd("note"),
       },
-      ...(hasSelection
+      ...(selectedCount > 0
         ? ([
             {
               id: "copy-card",
               group: "Acciones",
-              label: "Copiar ficha seleccionada",
+              label: selectedCount === 1 ? "Copiar ficha seleccionada" : `Copiar ${selectedCount} fichas seleccionadas`,
               keywords: "copiar duplicar portapapeles tarjeta nodo",
               shortcut: `${mod} C`,
               icon: <Copy className="w-4 h-4" />,
@@ -204,7 +204,7 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
             {
               id: "cut-card",
               group: "Acciones",
-              label: "Cortar ficha seleccionada",
+              label: selectedCount === 1 ? "Cortar ficha seleccionada" : `Cortar ${selectedCount} fichas seleccionadas`,
               keywords: "cortar mover portapapeles tarjeta nodo",
               shortcut: `${mod} X`,
               icon: <Scissors className="w-4 h-4" />,
@@ -468,7 +468,7 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
     const byMode = expert ? actions : actions.filter((c) => !EXPERT_ONLY_COMMAND_IDS.has(c.id));
     const visible = readOnly ? byMode.filter((c) => !WRITE_COMMAND_IDS.has(c.id)) : byMode;
     return [...visible, ...nodeCommands];
-  }, [nodes, theme, expert, readOnly, hasSelection, hasClipboard, mod]);
+  }, [nodes, theme, expert, readOnly, selectedCount, hasClipboard, mod]);
 
   const results = useMemo(() => {
     const tokens = normalize(query).split(/\s+/).filter(Boolean);

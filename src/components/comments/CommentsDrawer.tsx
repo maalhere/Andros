@@ -7,6 +7,7 @@ import { Check, Loader2, MessageSquare, RotateCcw, Send, Trash2, X } from "lucid
 import { useCommentsStore, useOpenCommentTotal } from "@/store/useCommentsStore";
 import { useCloudStore } from "@/store/useCloudStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkspaceRole } from "@/lib/access/workspaceRole";
 import {
@@ -308,8 +309,8 @@ const CommentItem: React.FC<{ comment: WorkspaceComment; nodeTitle: string | nul
 const Composer: React.FC<{ focusNodeId: string | null; focusTitle: string | null }> = ({ focusNodeId, focusTitle }) => {
   const [body, setBody] = useState("");
   const [anchorToCard, setAnchorToCard] = useState(true);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
-  const selectedTitle = useWorkspaceStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId)?.title ?? null);
+  const selectedNodeId = useWorkspaceStore(primarySelectedId);
+  const selectedTitle = useWorkspaceStore((s) => s.nodes.find((n) => n.id === primarySelectedId(s))?.title ?? null);
   const guard = useSubmitGuard();
   const modKey = useModKey();
   const inputId = useId();

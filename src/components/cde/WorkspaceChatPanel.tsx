@@ -8,6 +8,7 @@ import { useCdeStore } from "@/store/useCdeStore";
 import { useCloudStore } from "@/store/useCloudStore";
 import { useCommentsStore } from "@/store/useCommentsStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
+import { primarySelectedId } from "@/lib/canvas/selection";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useWorkspaceRole } from "@/lib/access/workspaceRole";
 import { ROLE_LABELS, canCreateComment, canEditCanvas } from "@/lib/access/permissions";
@@ -368,8 +369,8 @@ const Composer: React.FC<{ canIncident: boolean }> = ({ canIncident }) => {
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [anchor, setAnchor] = useState(true);
   const [incident, setIncident] = useState(false);
-  const selectedNodeId = useWorkspaceStore((s) => s.selectedNodeId);
-  const selectedTitle = useWorkspaceStore((s) => s.nodes.find((n) => n.id === s.selectedNodeId)?.title ?? null);
+  const selectedNodeId = useWorkspaceStore(primarySelectedId);
+  const selectedTitle = useWorkspaceStore((s) => s.nodes.find((n) => n.id === primarySelectedId(s))?.title ?? null);
   const dir = useMentionDirectory();
   const guard = useSubmitGuard();
   const modKey = useModKey();

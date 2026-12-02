@@ -4,6 +4,7 @@ import { markPendingImportPanel } from "@/lib/ai/nodeChatClient";
 import { useFormsLibraryStore } from "@/store/useFormsLibraryStore";
 import { useFormulaCreatorStore } from "@/store/useFormulaCreatorStore";
 import { createResolutionCard } from "@/lib/cde/resolutionActions";
+import { primarySelectedId } from "@/lib/canvas/selection";
 
 // ============================================================================
 // ANDROS — MENÚ "+ AGREGAR" (dock de escritorio y cajón del teléfono)
@@ -79,7 +80,7 @@ export function quickAdd(kind: QuickAddKind, file?: File): string {
   if (kind === "resolution") {
     ws.setActiveTool("pointer");
     ws.setActiveMobileSheet("none");
-    const selected = ws.selectedNodeId;
+    const selected = primarySelectedId(ws);
     return (
       createResolutionCard({
         description: "Describe aquí qué falta resolver",
