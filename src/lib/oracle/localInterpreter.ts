@@ -252,7 +252,7 @@ export function runLocalOracle(prompt: string, context: OracleCanvasContext): Or
         linkedNodeId: target.id,
         connectionLabel: meta.label,
       });
-      replies.push(`Creé "${meta.title}" conectado a "${target.title}" con los datos reales del archivo.`);
+      replies.push(`Propongo "${meta.title}" conectado a "${target.title}" con los datos reales del archivo.`);
     } else {
       replies.push(
         'Elige el archivo en "Vincular a archivo / nodo" (o selecciónalo en el lienzo) para redactar el bloque de texto sobre él.'
@@ -268,7 +268,7 @@ export function runLocalOracle(prompt: string, context: OracleCanvasContext): Or
         toNodeId: mentioned[1].node.id,
         label: "Conectado por el Oráculo",
       });
-      replies.push(`Conecté "${mentioned[0].node.title}" con "${mentioned[1].node.title}".`);
+      replies.push(`Propongo conectar "${mentioned[0].node.title}" con "${mentioned[1].node.title}".`);
     } else {
       replies.push("No encontré ambos nodos por nombre. Usa el título exacto del nodo al pedir la conexión.");
     }
@@ -285,20 +285,20 @@ export function runLocalOracle(prompt: string, context: OracleCanvasContext): Or
     }
     replies.push(
       loose.length >= 2
-        ? `Conecté ${Math.floor(loose.length / 2)} par(es) de nodos sueltos.`
+        ? `Propongo conectar ${Math.floor(loose.length / 2)} par(es) de nodos sueltos.`
         : "No encontré nodos sueltos por conectar."
     );
   }
 
   if (wantsCreateNode) {
     actions.push({ type: "create_node", nodeType: detectNodeType(p) });
-    replies.push("Creé un nuevo nodo en un hueco libre del lienzo.");
+    replies.push("Propongo un nuevo nodo en un hueco libre del lienzo.");
   }
 
   if (wantsLayout) {
     actions.push({ type: "apply_human_layout" });
     replies.push(
-      "Ordené el lienzo en zonas: archivos y modelos 3D a la izquierda, sus textos y análisis al centro, y fuentes y cálculos a la derecha."
+      "Propongo ordenar el lienzo en zonas: archivos y modelos 3D a la izquierda, sus textos y análisis al centro, y fuentes y cálculos a la derecha."
     );
   }
 

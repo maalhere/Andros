@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { OracleDocument, OracleEngine, OracleIssueCode, OracleMode } from "@/types/oracle";
 import type { LibrarySource } from "@/types/library";
+import type { ProposedAction } from "@/lib/oracle/planActions";
 
 // ============================================================================
 // ANDROS — ESTADO DEL ESTUDIO DEL ORÁCULO (chat + documento en vivo)
@@ -19,8 +20,10 @@ export interface StudioMessage {
   model?: string;
   /** Problema de la IA externa (clave, cuota, saturación…). */
   issue?: OracleIssueCode;
-  /** Modo lienzo: lo que se aplicó en vivo. */
+  /** Modo lienzo: lo que se aplicó tras la vista previa. */
   log?: string[];
+  /** Deshace en un paso ese lote; se quita al usarlo. */
+  undo?: () => boolean;
   /** Modo documento: la respuesta actualizó el documento. */
   updatedDocument?: boolean;
 }
@@ -44,12 +47,17 @@ interface OracleStudioState {
   mobilePane: StudioMobilePane;
   linkChoice: string;
   isThinking: boolean;
+  /** Acciones propuestas que esperan tu visto bueno (nada se aplicó todavía). */
+  pendingActions: ProposedAction[] | null;
   /** Texto de la respuesta que llega por streaming (se vacía al terminar). */
   streamingText: string;
   /** Fuentes de la Biblioteca adjuntas como referencias citables (orden = [1], [2]…). */
   references: LibrarySource[];
 
   addMessage: (message: Omit<StudioMessage, "id">) => void;
+  setPendingActions: (actions: ProposedAction[] | null) => void;
+  addToLog: (messageId: string, entries: string[]) => void;
+  markUndone: (messageId: string) => void;
   /** La IA reescribió el documento: se guarda la versión anterior. */
   applyAiDocument: (doc: OracleDocument) => void;
   undoAiDocument: () => void;
@@ -80,12 +88,25 @@ export const useOracleStudioStore = create<OracleStudioState>((set, get) => ({
   mobilePane: "chat",
   linkChoice: STUDIO_LINK_AUTO,
   isThinking: false,
+  pendingActions: null,
   streamingText: "",
   references: [],
 
   addMessage: (message) =>
     set((state) => ({
       messages: [...state.messages, { ...message, id: `msg-${Date.now()}-${(messageCounter += 1)}` }].slice(-80),
+    })),
+
+  setPendingActions: (pendingActions) => set({ pendingActions }),
+
+  addToLog: (messageId, entries) =>
+    set((state) => ({
+      messages: state.messages.map((m) => (m.id === messageId ? { ...m, log: [...(m.log ?? []), ...entries] } : m)),
+    })),
+
+  markUndone: (messageId) =>
+    set((state) => ({
+      messages: state.messages.map((m) => (m.id === messageId ? { ...m, undo: undefined, text: "Cambios deshechos." } : m)),
     })),
 
   applyAiDocument: (doc) =>
@@ -111,7 +132,7 @@ export const useOracleStudioStore = create<OracleStudioState>((set, get) => ({
       editorView: "edit",
     })),
 
-  clearConversation: () => set({ messages: [] }),
+  clearConversation: () => set({ messages: [], pendingActions: null }),
 
   setChatMode: (chatMode) => set({ chatMode }),
 

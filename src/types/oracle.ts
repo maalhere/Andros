@@ -22,6 +22,13 @@ export interface OracleCanvasNodeSummary {
   dimensionsMm?: { widthMm: number; depthMm: number; heightMm: number };
   /** Extracto de texto de cuadernos (bloques + checklist) y hojas de cálculo. */
   textExcerpt?: string;
+  /**
+   * Presupuestos, calendarios y listas que la persona puede cambiar: celdas,
+   * eventos y tareas con la dirección o el id que usan las acciones tipadas.
+   */
+  editable?: string;
+  /** `fill`: solo valores, sin fórmulas ni filas nuevas. */
+  editLevel?: "edit" | "fill";
   /** Ids de nodos conectados con este (en cualquier dirección). */
   connectedNodeIds: string[];
   position: { x: number; y: number };
@@ -43,14 +50,55 @@ export interface OracleCanvasContext {
   linkedNodeId?: string | null;
 }
 
+/** Evento propuesto para una ficha «Calendario» (cadena vacía = sin ese dato). */
+export interface OracleEventDraft {
+  title: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  notes: string;
+}
+
 /** Zonas del ordenamiento humano del lienzo. */
 export type OracleLayoutZone = 1 | 2 | 3;
 
 /**
- * Acciones que el Oráculo puede pedirle al lienzo. Se ejecutan en vivo en
- * `OracleModal.tsx` contra las acciones `ai*` de `useWorkspaceStore.ts`.
+ * Acciones que el Oráculo puede PROPONER. Ninguna se ejecuta sin la vista previa
+ * (`src/lib/oracle/planActions.ts`) y todo el lote se deshace en un paso.
  */
 export type OracleAction =
+  | {
+      /** Presupuesto: celdas, filas nuevas (por letra de columna) y filas que se quitan. */
+      type: "budget_update";
+      nodeId: string;
+      setCells: { address: string; value: string }[];
+      addRows: Record<string, string>[];
+      removeRows: number[];
+    }
+  | {
+      /** Calendario: eventos PROPIOS de la ficha. */
+      type: "calendar_update";
+      nodeId: string;
+      add: OracleEventDraft[];
+      update: { eventId: string; changes: Partial<OracleEventDraft> }[];
+      remove: string[];
+    }
+  | {
+      /** Lista de tareas de un cuaderno (ids de sus tareas). */
+      type: "list_update";
+      nodeId: string;
+      add: string[];
+      check: string[];
+      uncheck: string[];
+      remove: string[];
+    }
+  | {
+      /** Mensaje programado en el chat del espacio, a nombre de quien lo acepta. */
+      type: "schedule_message";
+      body: string;
+      /** Hora local `AAAA-MM-DDTHH:MM`. */
+      at: string;
+    }
   | {
       /** Crea un bloque de texto (cuaderno) y lo cablea al archivo/nodo referido. */
       type: "create_text_block";
@@ -134,6 +182,10 @@ export interface OracleRequestBody {
   mode?: OracleMode;
   /** Solo modo "document": borrador actual, para que la IA lo edite. */
   document?: OracleDocument | null;
+  /** Día y hora locales (`AAAA-MM-DDTHH:MM`) para entender «mañana a las 9». */
+  now?: string;
+  /** Áreas del espacio si se pueden programar mensajes; ausente = no se puede. */
+  schedule?: { areas: string[] };
   /** Clave de Gemini propia del usuario (BYOK): sin tope diario. Solo viaja en esta petición. */
   apiKey?: string;
   /** `true`: respuesta en streaming (NDJSON, ver `OracleStreamEvent`). */

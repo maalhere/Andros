@@ -131,6 +131,7 @@ npm run build          # compilación de producción (incluye verificación de t
 | `npm run verify:export` | Exportación PDF / .docx / .pptx y resumen |
 | `npm run verify:forms` | Formularios públicos: validación, sello, campo trampa, token, enlaces, respuestas y SQL §27 |
 | `npm run verify:formulas` | Fórmulas LaTeX reactivas |
+| `npm run verify:oracle-actions` | Acciones tipadas del Oráculo: validación, vista previa obligatoria, permisos y deshacer en un paso |
 | `npm run verify:permissions` | Permisos por ficha: niveles, «Solo llenar», fugas (IA, sala, portapapeles, calendario) y SQL §24 |
 | `npm run verify:printers` | Adaptadores de impresoras, guardián del puente, anti-SSRF y telemetría |
 

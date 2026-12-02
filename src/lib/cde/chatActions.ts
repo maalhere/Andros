@@ -102,6 +102,41 @@ export async function sendChatMessage(rawBody: string, options: SendOptions): Pr
   return true;
 }
 
+/** Programa un mensaje ya validado (sin avisos propios). `null` = no se pudo (ya avisado). */
+export async function scheduleChatMessage(body: string, visibleAt: string): Promise<ChatMessage | null> {
+  const supabase = getSupabaseBrowserClient();
+  const workspaceId = useCdeStore.getState().workspaceId;
+  if (!supabase || !useCloudStore.getState().user || !workspaceId) return null;
+  const { mentions } = parseMentions(body, mentionDirectory());
+  if (mentionsAi(mentions)) return null;
+  try {
+    const message = await insertChatMessage(supabase, { workspaceId, body, mentions, linkedNodeId: null, visibleAt });
+    useCdeStore.getState().upsertMessage(message);
+    notifyRoom(workspaceId);
+    scheduleCdeRefresh(false);
+    return message;
+  } catch (error) {
+    handleError(error, "No se pudo programar el mensaje");
+    return null;
+  }
+}
+
+/** Cancela un mensaje programado que aún no llegó a su hora. */
+export function cancelScheduledMessage(message: ChatMessage): void {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) return;
+  if (!isScheduled(message, Date.now())) {
+    toast({ message: "Ese mensaje ya se envió: puedes borrarlo en el chat.", tone: "error" });
+    return;
+  }
+  void deleteChatMessage(supabase, message.id)
+    .then(() => {
+      useCdeStore.getState().removeMessage(message.id);
+      notifyRoom(message.workspaceId);
+    })
+    .catch((error: unknown) => handleError(error, "No se pudo cancelar el mensaje"));
+}
+
 /** Evalúa un reporte a @IA y lo guarda como alerta unificada del espacio. */
 async function reportToAi(source: ChatMessage, mentions: Mention[]): Promise<void> {
   const supabase = getSupabaseBrowserClient();

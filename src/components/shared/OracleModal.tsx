@@ -48,6 +48,11 @@ import { countWords, markdownToNoteText } from "@/lib/oracle/markdownDocument";
 import { MarkdownPreview } from "@/components/oracle/MarkdownPreview";
 import { useLibraryStore } from "@/store/useLibraryStore";
 import { referencesMarkdown, toOracleReference } from "@/lib/library/actions";
+import { canScheduleMessages, oracleLevel, proposeActions } from "@/lib/oracle/planActions";
+import { OracleActionReview } from "@/components/oracle/OracleActionReview";
+import { withoutRestricted } from "@/lib/access/cardAccess";
+import { toLocalInput } from "@/lib/cde/schedule";
+import { useCdeStore } from "@/store/useCdeStore";
 import { Kbd } from "./Kbd";
 import { useFormsLibraryStore } from "@/store/useFormsLibraryStore";
 import { useFormulaCreatorStore } from "@/store/useFormulaCreatorStore";
@@ -67,7 +72,7 @@ import type {
 //   · "Añadir al lienzo" convierte el documento en un bloque de texto en el
 //     centro de la vista. Cerrar conserva el borrador en memoria.
 //   · Móvil (< 768px): un panel a la vez con el selector Chat | Documento.
-//   · Modo "Lienzo": el Oráculo de siempre, que actúa directo sobre el lienzo.
+//   · Modo "Lienzo": el Oráculo propone acciones y la vista previa decide.
 // ============================================================================
 
 const ENGINE_LABELS: Record<OracleEngine, string> = {
@@ -189,8 +194,15 @@ const OracleStudio: React.FC = () => {
 
   // Desplaza el chat al último mensaje.
   useEffect(() => {
-    threadRef.current?.scrollTo({ top: threadRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages.length, isThinking, streamingText.length]);
+    const thread = threadRef.current;
+    if (!thread) return;
+    // La vista previa se lee desde su principio, aunque sea larga.
+    const review = thread.querySelector<HTMLElement>("[data-oracle-review]");
+    const top = review
+      ? thread.scrollTop + review.getBoundingClientRect().top - thread.getBoundingClientRect().top - 12
+      : thread.scrollHeight;
+    thread.scrollTo({ top, behavior: "smooth" });
+  }, [messages.length, isThinking, streamingText.length, studio.pendingActions]);
 
   // Foco en la entrada al abrir (escritorio).
   useEffect(() => {
@@ -206,59 +218,13 @@ const OracleStudio: React.FC = () => {
   const close = () => setOracleModalOpen(false);
 
   // --------------------------------------------------------------------------
-  // Modo lienzo: acciones en vivo (igual que el Oráculo clásico)
+  // Modo lienzo: el Oráculo propone y la vista previa decide
   // --------------------------------------------------------------------------
   const titleOf = (id: string) => useWorkspaceStore.getState().nodes.find((n) => n.id === id)?.title ?? "nodo";
-  const describeLayout = (r: { zone1: number; zone2: number; zone3: number }) =>
-    `Lienzo ordenado: ${r.zone1} archivo(s) en Zona 1, ${r.zone2} texto(s) en Zona 2, ${r.zone3} fuente(s)/cálculo(s) en Zona 3`;
 
-  const applyActions = (actions: OracleAction[]): string[] => {
-    const ws = useWorkspaceStore.getState();
-    const log: string[] = [];
-    for (const action of actions) {
-      switch (action.type) {
-        case "create_text_block":
-          ws.aiCreateTextBlock({
-            title: action.title,
-            content: action.content,
-            linkedNodeId: action.linkedNodeId,
-            connectionLabel: action.connectionLabel,
-          });
-          log.push(
-            action.linkedNodeId
-              ? `Bloque "${action.title}" creado y conectado a "${titleOf(action.linkedNodeId)}"`
-              : `Bloque "${action.title}" creado`
-          );
-          break;
-        case "connect_nodes":
-          ws.aiConnectNodes(action.fromNodeId, action.toNodeId, action.label);
-          log.push(
-            `Cable "${titleOf(action.fromNodeId)}" → "${titleOf(action.toNodeId)}"${action.label ? ` (${action.label})` : ""}`
-          );
-          break;
-        case "update_node_note":
-          if (ws.aiUpdateNodeNote(action.nodeId, action.content, action.mode)) {
-            log.push(`${action.mode === "replace" ? "Texto reemplazado" : "Texto añadido"} en "${titleOf(action.nodeId)}"`);
-          }
-          break;
-        case "apply_human_layout":
-          log.push(describeLayout(ws.aiApplyHumanLayout(action.assignments)));
-          break;
-        case "auto_layout":
-          log.push(describeLayout(ws.aiApplyHumanLayout()));
-          break;
-        case "create_node": {
-          const id = ws.aiCreateNode({ type: action.nodeType, title: action.title, summary: action.summary });
-          log.push(`Nodo "${titleOf(id)}" creado`);
-          break;
-        }
-        case "annotate_selected":
-          ws.aiAnnotateSelected();
-          log.push("Guía de impresión 3D creada junto al nodo seleccionado");
-          break;
-      }
-    }
-    return log;
+  /** Nada se aplica solo: las acciones quedan a la espera de la vista previa. */
+  const proposeToUser = (actions: OracleAction[]) => {
+    useOracleStudioStore.getState().setPendingActions(actions.length > 0 ? proposeActions(actions) : null);
   };
 
   // --------------------------------------------------------------------------
@@ -274,22 +240,17 @@ const OracleStudio: React.FC = () => {
       .map((m) => ({ role: m.role, text: m.text }));
 
     setPrompt("");
+    st.setPendingActions(null);
     st.addMessage({ role: "user", text: clean, mode });
     const ws = useWorkspaceStore.getState();
-    const context = buildOracleCanvasContext(ws.nodes, ws.connections, primarySelectedId(ws), linkedNodeId);
+    const context = buildOracleCanvasContext(ws.nodes, ws.connections, primarySelectedId(ws), linkedNodeId, oracleLevel);
 
-    // Reflejo local: órdenes simples («ordena el lienzo») se ejecutan al instante, sin gastar IA.
+    // Reflejo local: órdenes simples («ordena el lienzo») se proponen al instante, sin gastar IA.
     if (mode === "canvas") {
       const reflex = localReflex(clean, context);
       if (reflex) {
-        const log = applyActions(reflex.actions);
-        useOracleStudioStore.getState().addMessage({
-          role: "oracle",
-          text: reflex.reply,
-          mode,
-          engine: "local",
-          log: log.length > 0 ? log : undefined,
-        });
+        useOracleStudioStore.getState().addMessage({ role: "oracle", text: reflex.reply, mode, engine: "local" });
+        proposeToUser(reflex.actions);
         return;
       }
     }
@@ -317,6 +278,8 @@ const OracleStudio: React.FC = () => {
           context,
           history,
           references: useOracleStudioStore.getState().references.map(toOracleReference),
+          now: toLocalInput(new Date()),
+          ...(mode === "canvas" && canScheduleMessages() ? { schedule: { areas: useCdeStore.getState().areas } } : {}),
           ...(getUserAiKey("gemini") ? { apiKey: getUserAiKey("gemini") } : {}),
           ...(mode === "document" ? { document: useOracleStudioStore.getState().document } : {}),
         },
@@ -332,7 +295,6 @@ const OracleStudio: React.FC = () => {
         studioNow.applyAiDocument(data.document);
         studioNow.setMobilePane("document");
       }
-      const log = mode === "canvas" ? applyActions(data.actions ?? []) : undefined;
       studioNow.addMessage({
         role: "oracle",
         text: data.reply || "Listo.",
@@ -340,9 +302,9 @@ const OracleStudio: React.FC = () => {
         engine: data.engine,
         model: data.model,
         issue: data.issue?.code,
-        log: log && log.length > 0 ? log : undefined,
         updatedDocument: mode === "document" && Boolean(data.document),
       });
+      if (mode === "canvas") proposeToUser(data.actions ?? []);
     } catch (error) {
       useOracleStudioStore.getState().addMessage({
         role: "oracle",
@@ -360,53 +322,31 @@ const OracleStudio: React.FC = () => {
     }
   };
 
-  // Acciones rápidas locales del modo lienzo (sin IA).
-  const quickLayout = () => {
-    const result = useWorkspaceStore.getState().aiApplyHumanLayout();
-    studio.addMessage({
-      role: "oracle",
-      mode: "canvas",
-      engine: "local",
-      text: "Ordené el lienzo por flujo de trabajo: Zona 1 archivos fuente, Zona 2 textos y análisis, Zona 3 fuentes, enlaces y cálculos.",
-      log: [describeLayout(result)],
-    });
+  // Acciones rápidas del modo lienzo (sin IA): también pasan por la vista previa.
+  const quick = (text: string, actions: OracleAction[]) => {
+    studio.addMessage({ role: "oracle", mode: "canvas", engine: "local", text });
+    proposeToUser(actions);
   };
+  const quickLayout = () =>
+    quick("Puedo ordenar el lienzo por flujo de trabajo: archivos fuente, textos y análisis, y fuentes, enlaces y cálculos.", [
+      { type: "apply_human_layout" },
+    ]);
   const quickPrintGuide = () => {
     if (!selectedNode) {
-      studio.addMessage({
-        role: "oracle",
-        mode: "canvas",
-        engine: "local",
-        text: "Selecciona primero un nodo en el lienzo (idealmente un .stl, .obj o .3mf) para generar su guía de impresión.",
-      });
+      quick("Selecciona primero un nodo en el lienzo (idealmente un .stl, .obj o .3mf) para generar su guía de impresión.", []);
       return;
     }
-    useWorkspaceStore.getState().aiAnnotateSelected();
-    studio.addMessage({
-      role: "oracle",
-      mode: "canvas",
-      engine: "local",
-      text: `Generé una guía técnica de impresión 3D junto a "${selectedNode.title}".`,
-    });
+    quick(`Puedo crear una guía técnica de impresión 3D junto a "${selectedNode.title}".`, [{ type: "annotate_selected" }]);
   };
   const quickConnectLoose = () => {
+    const { nodes: open } = withoutRestricted(nodes, connections);
     const connected = new Set(connections.flatMap((c) => [c.fromNodeId, c.toNodeId]));
-    const loose = nodes.filter((n) => !connected.has(n.id));
-    if (loose.length < 2) {
-      studio.addMessage({ role: "oracle", mode: "canvas", engine: "local", text: "No encontré nodos sueltos por conectar." });
-      return;
-    }
-    let pairs = 0;
+    const loose = open.filter((n) => !connected.has(n.id));
+    const actions: OracleAction[] = [];
     for (let i = 0; i + 1 < loose.length; i += 2) {
-      useWorkspaceStore.getState().aiConnectNodes(loose[i].id, loose[i + 1].id, "Conexión sugerida");
-      pairs += 1;
+      actions.push({ type: "connect_nodes", fromNodeId: loose[i].id, toNodeId: loose[i + 1].id, label: "Conexión sugerida" });
     }
-    studio.addMessage({
-      role: "oracle",
-      mode: "canvas",
-      engine: "local",
-      text: `Conecté ${pairs} par(es) de nodos sueltos del lienzo.`,
-    });
+    quick(actions.length > 0 ? `Puedo conectar ${actions.length} par(es) de nodos sueltos del lienzo.` : "No encontré nodos sueltos por conectar.", actions);
   };
 
   // --------------------------------------------------------------------------
@@ -585,13 +525,14 @@ const OracleStudio: React.FC = () => {
             <p className="mt-1.5 text-xs leading-relaxed text-andros-muted">
               {chatMode === "document"
                 ? "El Oráculo redacta en el panel del documento con títulos, tablas y ecuaciones LaTeX. Edítalo a tu gusto y, cuando esté listo, pulsa «Añadir al lienzo»."
-                : "El Oráculo lee todo el lienzo y actúa en vivo: crea bloques conectados a tus archivos, conecta nodos y ordena el espacio de trabajo."}
+                : "El Oráculo lee el lienzo y te propone cambios: partidas del presupuesto, eventos, tareas, mensajes programados, bloques y cables. Los ves antes de aplicarlos y se deshacen en un paso."}
             </p>
           </div>
         )}
         {messages.map((m) => (
           <ChatBubble key={m.id} message={m} />
         ))}
+        {studio.pendingActions && <OracleActionReview key={studio.pendingActions.map((p) => p.id).join()} proposed={studio.pendingActions} />}
         {isThinking && streamingText && (
           <div className="flex flex-col items-start gap-1">
             <p className="max-w-[92%] px-3.5 py-2.5 rounded-2xl rounded-bl-md border border-andros-border bg-andros-canvas text-[13px] leading-relaxed whitespace-pre-wrap break-words text-andros-primary">
@@ -608,7 +549,7 @@ const OracleStudio: React.FC = () => {
                   ? "Terminando el documento…"
                   : "Redactando el documento…"
                 : streamingText
-                  ? "Aplicando cambios al lienzo…"
+                  ? "Preparando la propuesta…"
                   : "Analizando el lienzo…"}
             </span>
           </div>
@@ -697,7 +638,7 @@ const OracleStudio: React.FC = () => {
                   : "Describe el documento que necesitas…"
                 : linkedNode
                   ? `Ej: redacta qué falta para imprimir "${linkedNode.title}"…`
-                  : "Ej: ordena el lienzo, conecta A con B…"
+                  : "Ej: añade 800 de audio al presupuesto, pasa la reunión al viernes…"
             }
             disabled={isThinking}
             className="flex-1 min-w-0 resize-none bg-transparent py-2 text-[13px] leading-relaxed text-andros-primary placeholder:text-andros-muted outline-none max-h-40 disabled:opacity-60"
@@ -983,7 +924,7 @@ const ModeToggle: React.FC<{
       aria-selected={mode === "canvas"}
       className={segBtn(mode === "canvas")}
       onClick={() => onChange("canvas")}
-      title="El Oráculo actúa directamente sobre el lienzo"
+      title="El Oráculo propone cambios en el lienzo"
     >
       <LayoutGrid className="w-3.5 h-3.5" />
       {!compact && "Lienzo"}
@@ -1019,6 +960,18 @@ const ChatBubble: React.FC<{ message: StudioMessage }> = ({ message: m }) => {
               </li>
             ))}
           </ul>
+        )}
+        {m.undo && (
+          <button
+            type="button"
+            onClick={() => {
+              if (m.undo?.()) useOracleStudioStore.getState().markUndone(m.id);
+            }}
+            className="mt-2 min-h-11 md:min-h-8 px-3 rounded-lg border border-andros-border text-xs font-medium text-andros-primary hover:bg-andros-border/40 flex items-center gap-1.5 active:scale-[0.96] spring-micro"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            Deshacer
+          </button>
         )}
       </div>
       <span className="pl-1 text-[10px] font-mono text-andros-muted">

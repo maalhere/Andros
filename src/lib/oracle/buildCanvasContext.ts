@@ -15,6 +15,7 @@ import { serializeCalendar } from "@/lib/calendar/calendarCard";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 import { withoutRestricted } from "@/lib/access/cardAccess";
+import { describeEditable } from "@/lib/oracle/typedActions";
 
 /** Límite de texto por nodo para no saturar el contexto del modelo. */
 const MAX_EXCERPT_CHARS = 1500;
@@ -110,7 +111,9 @@ export function buildOracleCanvasContext(
   allNodes: EngineeringNodeData[],
   allConnections: NodeConnection[],
   selectedId: string | null,
-  linkedId: string | null
+  linkedId: string | null,
+  /** Qué puede cambiar la persona en cada ficha; sin él no se ofrecen acciones tipadas. */
+  levelOf: (node: EngineeringNodeData) => "edit" | "fill" | "none" = () => "none"
 ): OracleCanvasContext {
   // Las fichas restringidas nunca llegan a la IA.
   const { nodes, connections } = withoutRestricted(allNodes, allConnections);
@@ -147,6 +150,12 @@ export function buildOracleCanvasContext(
 
     const excerpt = excerptOf(node, { nodes, connections });
     if (excerpt) summary.textExcerpt = excerpt;
+    const level = levelOf(node);
+    const editable = level === "none" || (level === "fill" && node.type !== "budget-sheet-node") ? undefined : describeEditable(node);
+    if (editable && level !== "none") {
+      summary.editable = clip(editable, 3500);
+      summary.editLevel = level;
+    }
     return summary;
   });
 
