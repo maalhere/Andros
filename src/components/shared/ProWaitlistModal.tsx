@@ -8,6 +8,7 @@ import { ConsentCheckbox } from "@/components/legal/ConsentCheckbox";
 import { BUTTON_PRIMARY, BUTTON_SECONDARY, INPUT, SocialDialog } from "@/components/social/SocialDialog";
 import { CONTACT_EMAIL } from "@/lib/site";
 import { PRO_PLAN } from "@/lib/plans";
+import { displayPlanById, displayPlanPriceLine } from "@/config/pricingDisplay";
 
 // ============================================================================
 // ANDROS — LISTA DE ESPERA / ACCESO ANTICIPADO PRO
@@ -25,25 +26,36 @@ type Field = "email" | "consent";
 export const ProWaitlistModal: React.FC = () => {
   const open = useMarketStore((s) => s.waitlistOpen);
   const setOpen = useMarketStore((s) => s.setWaitlistOpen);
+  // Desde la portada llega el plan elegido (Equipo, Firma, Campus); desde la app, Andros Pro.
+  const displayPlan = displayPlanById(useMarketStore((s) => s.waitlistPlan));
   const accountEmail = useCloudStore((s) => s.user?.email ?? "");
   const close = () => setOpen(false);
+
+  const planName = displayPlan ? displayPlan.name : PRO_PLAN.name;
+  const priceLine = displayPlan
+    ? displayPlanPriceLine(displayPlan)
+    : `${PRO_PLAN.name} — ${PRO_PLAN.price} ${PRO_PLAN.period} ${PRO_PLAN.altPrice ?? ""}`.trim();
 
   return (
     <SocialDialog
       open={open}
       onClose={close}
-      title="Avisarme cuando abran los pagos de Pro"
+      title={`Avisarme cuando abra ${planName}`}
       titleId="andros-pro-waitlist-title"
       icon={<Crown className="w-4 h-4 text-andros-accent-ink" aria-hidden="true" />}
-      description={`Andros Pro cuesta ${PRO_PLAN.price} ${PRO_PLAN.period} ${PRO_PLAN.altPrice ?? ""}. Los pagos se activarán muy pronto: deja tu correo y te avisaremos en cuanto abran, sin compromiso.`}
+      description={`${priceLine}. Los pagos se activarán muy pronto: deja tu correo y te avisaremos en cuanto abran, sin compromiso.`}
     >
       {/* Se monta de nuevo en cada apertura: el formulario empieza limpio. */}
-      {open && <WaitlistForm defaultEmail={accountEmail} onClose={close} />}
+      {open && <WaitlistForm defaultEmail={accountEmail} priceLine={priceLine} onClose={close} />}
     </SocialDialog>
   );
 };
 
-const WaitlistForm: React.FC<{ defaultEmail: string; onClose: () => void }> = ({ defaultEmail, onClose }) => {
+const WaitlistForm: React.FC<{ defaultEmail: string; priceLine: string; onClose: () => void }> = ({
+  defaultEmail,
+  priceLine,
+  onClose,
+}) => {
   const id = useId();
   const [email, setEmail] = useState(defaultEmail);
   const [consent, setConsent] = useState(false);
@@ -60,10 +72,8 @@ const WaitlistForm: React.FC<{ defaultEmail: string; onClose: () => void }> = ({
       document.getElementById(next.email ? `${id}-email` : `${id}-consent`)?.focus();
       return;
     }
-    const subject = encodeURIComponent("[Andros] Lista de espera Pro");
-    const body = encodeURIComponent(
-      `Hola, avísenme cuando pueda pasar a Andros Pro (${PRO_PLAN.price} ${PRO_PLAN.period}).\n\n— Avisar a: ${email.trim()}`
-    );
+    const subject = encodeURIComponent("[Andros] Lista de espera");
+    const body = encodeURIComponent(`Hola, avísenme cuando abra el plan ${priceLine}.\n\n— Avisar a: ${email.trim()}`);
     window.location.assign(`mailto:${CONTACT_EMAIL}?subject=${subject}&body=${body}`);
     setSent(true);
   };

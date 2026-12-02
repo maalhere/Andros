@@ -24,8 +24,7 @@ import { signInWithGoogle } from "@/hooks/useCloudSync";
 import { useCloudStore } from "@/store/useCloudStore";
 import { useLandingStore } from "@/store/useLandingStore";
 import { useMarketStore } from "@/store/useMarketStore";
-import { FREE_PLAN, PRO_PLAN } from "@/lib/plans";
-import { startProCheckout } from "@/lib/billing/subscriptionClient";
+import { COMING_SOON_LABEL, DISPLAY_PLANS, displayPlanById, type DisplayPlanId } from "@/config/pricingDisplay";
 import { isInAppBrowser } from "@/lib/auth/inAppBrowser";
 import { CATALOG_CATEGORIES, TEMPLATE_CATALOG, findCatalogTemplate } from "@/lib/forms/templateCatalog";
 import { LandingFooter } from "./LandingFooter";
@@ -207,7 +206,8 @@ const CAPABILITIES: Capability[] = [
     icon: <Box className={ICON} aria-hidden="true" />,
     title: "Modo Experto",
     body: "Para equipos técnicos: visor 3D, fórmulas, CodeLab e impresión 3D en red dentro del mismo espacio.",
-    note: `Incluido en ${PRO_PLAN.name}`,
+    // Hoy el Modo Experto lo da el plan Pro real; en la portada ese plan se presenta como «Equipo».
+    note: `Incluido en ${displayPlanById("equipo")?.name ?? "Equipo"} y superiores`,
   },
 ];
 
@@ -425,31 +425,9 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
     document.getElementById(id)?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
   };
 
-  // (Sprint 21) «Pasar a Pro»: sin sesión primero se inicia sesión; con la
-  // pasarela sin configurar (503) se explica y se ofrece el aviso por correo.
-  const [proNotice, setProNotice] = useState<string | null>(null);
-  const [proBusy, setProBusy] = useState(false);
-  const requestPro = async () => {
-    if (proBusy) return;
-    setProNotice(null);
-    if (!user && !cloudDisabled) {
-      clearCloudError();
-      void signInWithGoogle();
-      return;
-    }
-    setProBusy(true);
-    try {
-      const result = await startProCheckout("monthly");
-      if (result.status === "redirect") {
-        window.location.assign(result.url);
-        return;
-      }
-      setProNotice(result.message);
-      if (result.status === "unavailable") useMarketStore.getState().setWaitlistOpen(true);
-    } finally {
-      setProBusy(false);
-    }
-  };
+  // Planes de pago en «lanzamiento próximo» (src/config/pricingDisplay.ts):
+  // la portada no cobra; abre la lista de espera del plan elegido, sin cuenta.
+  const joinWaitlist = (plan: DisplayPlanId) => useMarketStore.getState().openWaitlistFor(plan);
 
   const fadeOut = { opacity: igniting ? 0 : 1, transition: { duration: 0.25, ease: EASE } };
 
@@ -804,7 +782,8 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
               </div>
             </section>
 
-            {/* 04 · Planes (precios y límites de planLimits.ts vía plans.ts) */}
+            {/* 04 · Planes (presentación de src/config/pricingDisplay.ts; los límites
+                reales siguen en planLimits.ts y la portada no cobra) */}
             <section
               id="planes"
               aria-labelledby="andros-planes-title"
@@ -815,11 +794,11 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                 kicker="Planes"
                 id="andros-planes-title"
                 title="Precios claros. Empieza gratis, sin tarjeta."
-                lead="El Plan Básico es gratis para siempre. Andros Pro se paga al mes o al año, con impuestos calculados por nuestro proveedor de pagos, y se cancela cuando quieras: conservas Pro hasta el final del periodo pagado."
+                lead="Libre es gratis para siempre. Los planes de pago abren muy pronto: únete a la lista de espera y te avisamos, sin compromiso y sin tarjeta."
               />
-              <ul className="grid gap-5 md:grid-cols-2">
-                {[FREE_PLAN, PRO_PLAN].map((plan) => {
-                  const pro = plan.id === "pro";
+              <ul className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
+                {DISPLAY_PLANS.map((plan) => {
+                  const pro = plan.highlight;
                   return (
                     <li
                       key={plan.id}
@@ -830,7 +809,9 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                       <div className="p-6 md:p-7">
                         <div className="flex items-center justify-between gap-3">
                           <h3 className="text-sm font-semibold text-andros-primary">{plan.name}</h3>
-                          {pro && <span className="text-xs font-medium text-andros-accent-ink">Para equipos que crecen</span>}
+                          {plan.comingSoon && (
+                            <span className="text-xs font-medium text-andros-accent-ink">{COMING_SOON_LABEL}</span>
+                          )}
                         </div>
                         <p className="mt-3 text-andros-primary">
                           <span className="landing-serif text-[2.75rem] leading-none">{plan.price}</span>{" "}
@@ -851,22 +832,19 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                           ))}
                         </ul>
                         <div className="mt-auto flex flex-col gap-2">
-                          {pro ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => void requestPro()}
-                                disabled={igniting || proBusy}
-                                className="h-11 px-4 rounded-xl bg-andros-accent-fill text-white text-sm font-semibold hover:opacity-90 active:scale-[0.96] spring-micro disabled:opacity-60"
-                              >
-                                {proBusy ? "Abriendo el pago…" : "Pasar a Pro"}
-                              </button>
-                              {proNotice && (
-                                <p role="status" className="text-xs leading-relaxed text-andros-primary">
-                                  {proNotice}
-                                </p>
-                              )}
-                            </>
+                          {plan.comingSoon ? (
+                            <button
+                              type="button"
+                              onClick={() => joinWaitlist(plan.id)}
+                              disabled={igniting}
+                              className={
+                                pro
+                                  ? "h-11 px-4 rounded-xl bg-andros-accent-fill text-white text-sm font-semibold hover:opacity-90 active:scale-[0.96] spring-micro disabled:opacity-60"
+                                  : "h-11 px-4 rounded-xl border border-andros-border-active text-sm font-semibold text-andros-primary hover:border-andros-primary active:scale-[0.96] spring-micro"
+                              }
+                            >
+                              Unirme a la lista de espera
+                            </button>
                           ) : (
                             <button
                               type="button"

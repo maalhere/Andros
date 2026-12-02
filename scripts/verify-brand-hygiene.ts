@@ -641,10 +641,17 @@ section("5. Portada pública: regla estricta (Sprint 22)");
   const steps = /const STEPS: Step\[\] = \[([\s\S]*?)\n\];/.exec(landing)?.[1] ?? "";
   check("portada: tres pasos en «Cómo funciona»", (steps.match(/\btitle:/g) ?? []).length === 3);
 
-  // Planes: precios y límites solo desde plans.ts ← planLimits.ts.
+  // Planes: la portada los lee de src/config/pricingDisplay.ts («lanzamiento
+  // próximo», decisión D2). «Libre» sigue saliendo de plans.ts ← planLimits.ts,
+  // y los límites de «Equipo» de PLAN_LIMITS: nada escrito a mano en la portada.
+  const pricingDisplay = read("src/config/pricingDisplay.ts");
   check(
-    "portada: planes leídos de plans.ts (fuente: planLimits.ts)",
-    /from "@\/lib\/plans"/.test(landing) && /PLAN_LIMITS|PRO_PRICING/.test(read("src/lib/plans.ts")),
+    "portada: planes leídos de pricingDisplay.ts (Libre ← plans.ts ← planLimits.ts)",
+    /from "@\/config\/pricingDisplay"/.test(landing) &&
+      /from "@\/lib\/plans"/.test(pricingDisplay) &&
+      /features: FREE_PLAN\.features/.test(pricingDisplay) &&
+      /PLAN_LIMITS/.test(pricingDisplay) &&
+      /PLAN_LIMITS|PRO_PRICING/.test(read("src/lib/plans.ts")),
   );
   check("portada: sin precios escritos a mano", !/\$\d/.test(landingAll));
 
