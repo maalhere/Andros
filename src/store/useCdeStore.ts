@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ChatMessage } from "@/lib/cde/chatModel";
 import type { CdePerson } from "@/lib/cde/repository";
 import { sortChat } from "@/lib/cde/chatModel";
+import { shownAt, splitScheduled } from "@/lib/cde/schedule";
 
 // ============================================================================
 // ANDROS — ENTORNO DE DATOS COMÚN DEL ESPACIO ABIERTO (Sprint 18)
@@ -23,7 +24,10 @@ interface CdeState {
   people: CdePerson[];
   spaceStatus: CdeStatus;
 
+  /** Lo que ya se puede ver. Solo de aquí salen avisos, bandeja y «sin leer». */
   messages: ChatMessage[];
+  /** Tus mensajes programados que aún no llegan a su hora (solo los ves tú). */
+  scheduled: ChatMessage[];
   chatStatus: CdeStatus;
   chatError: string | null;
   /** Mensajes ocultos mientras dura su «Deshacer». */
@@ -85,6 +89,12 @@ function write(key: string, value: string): void {
 
 const scope = (workspaceId: string | null) => workspaceId ?? "local";
 
+/** Reparte los mensajes: lo visible por su hora y lo programado aparte. */
+function arrange(all: ChatMessage[]): Pick<CdeState, "messages" | "scheduled"> {
+  const { visible, scheduled } = splitScheduled(all, Date.now());
+  return { messages: sortChat(visible), scheduled: sortChat(scheduled) };
+}
+
 export const useCdeStore = create<CdeState>((set, get) => ({
   workspaceId: null,
   ownerId: null,
@@ -92,6 +102,7 @@ export const useCdeStore = create<CdeState>((set, get) => ({
   people: [],
   spaceStatus: "idle",
   messages: [],
+  scheduled: [],
   chatStatus: "idle",
   chatError: null,
   hiddenIds: [],
@@ -110,6 +121,7 @@ export const useCdeStore = create<CdeState>((set, get) => ({
       ...(state.workspaceId !== workspaceId
         ? {
             messages: [],
+            scheduled: [],
             hiddenIds: [],
             lastReadAt: typeof window === "undefined" ? 0 : readNumber(READ_KEY + scope(workspaceId)),
             dismissedAlertIds: typeof window === "undefined" ? [] : readList(DISMISS_KEY + scope(workspaceId)),
@@ -119,16 +131,20 @@ export const useCdeStore = create<CdeState>((set, get) => ({
   setSpaceStatus: (spaceStatus) => set({ spaceStatus }),
   setAreasLocal: (areas, people) => set((state) => ({ areas, people: people ?? state.people })),
   hydrateChat: (workspaceId, messages) =>
-    set((state) => (state.workspaceId === workspaceId ? { messages: sortChat(messages.filter((m) => m.workspaceId === workspaceId)) } : {})),
+    set((state) => (state.workspaceId === workspaceId ? arrange(messages.filter((m) => m.workspaceId === workspaceId)) : {})),
   setChatStatus: (chatStatus, error) =>
     set((state) => ({ chatStatus, chatError: error === undefined ? state.chatError : error })),
   upsertMessage: (message) =>
     set((state) => {
       if (message.workspaceId !== state.workspaceId) return {};
-      return { messages: sortChat([...state.messages.filter((m) => m.id !== message.id), message]) };
+      return arrange([...state.messages, ...state.scheduled].filter((m) => m.id !== message.id).concat(message));
     }),
   removeMessage: (id) =>
-    set((state) => ({ messages: state.messages.filter((m) => m.id !== id), hiddenIds: state.hiddenIds.filter((x) => x !== id) })),
+    set((state) => ({
+      messages: state.messages.filter((m) => m.id !== id),
+      scheduled: state.scheduled.filter((m) => m.id !== id),
+      hiddenIds: state.hiddenIds.filter((x) => x !== id),
+    })),
   hideMessage: (id, hidden) =>
     set((state) => ({ hiddenIds: hidden ? [...new Set([...state.hiddenIds, id])] : state.hiddenIds.filter((x) => x !== id) })),
   openPanel: (tab) => set((state) => ({ panelOpen: true, tab: tab ?? state.tab })),
@@ -136,7 +152,7 @@ export const useCdeStore = create<CdeState>((set, get) => ({
   setTab: (tab) => set({ tab }),
   markRead: () => {
     const { messages, workspaceId, lastReadAt } = get();
-    const latest = messages.reduce((max, m) => Math.max(max, Date.parse(m.createdAt) || 0), 0);
+    const latest = messages.reduce((max, m) => Math.max(max, shownAt(m)), 0);
     if (latest <= lastReadAt) return;
     set({ lastReadAt: latest });
     write(READ_KEY + scope(workspaceId), String(latest));

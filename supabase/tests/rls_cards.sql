@@ -371,6 +371,50 @@ select rls_test.ok('un ajeno no anota visitas', public.touch_space_visit('b00000
 reset role;
 select rls_test.ok('una fila por persona y espacio', (select count(*) = 1 from public.space_visits where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
 
+-- ----------------------------------------------------------------------------
+-- 7. §26: mensajes programados
+-- ----------------------------------------------------------------------------
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.allowed('mensaje normal', $$insert into public.workspace_chat_messages (workspace_id, body) values ('b0000000-0000-4000-8000-000000000001', 'hola')$$);
+select rls_test.ok('sin programar: visible ya', (select bool_and(visible_at <= now()) from public.workspace_chat_messages where body = 'hola'));
+select rls_test.allowed('mensaje programado', $$insert into public.workspace_chat_messages (workspace_id, body, mentions, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'sorpresa', '[{"kind":"user","value":"dueno","id":"a0000000-0000-4000-8000-000000000001"}]', now() + interval '2 hours')$$);
+select rls_test.ok('su autora lo ve', exists (select 1 from public.workspace_chat_messages where body = 'sorpresa'));
+select rls_test.allowed('en el pasado cuenta como ahora', $$insert into public.workspace_chat_messages (workspace_id, body, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'antiguo', '2001-01-01')$$);
+select rls_test.ok('nadie retrocede la hora', (select bool_and(visible_at = now()) from public.workspace_chat_messages where body = 'antiguo'));
+select rls_test.denied('a más de 90 días no', $$insert into public.workspace_chat_messages (workspace_id, body, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'lejos', now() + interval '91 days')$$);
+select rls_test.allowed('una alerta de IA no se programa', $$insert into public.workspace_chat_messages (workspace_id, body, kind, alert, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'alerta', 'ai-alert', '{"a":1}', now() + interval '1 day')$$);
+select rls_test.ok('sale al momento', (select bool_and(visible_at = now()) from public.workspace_chat_messages where body = 'alerta'));
+select rls_test.denied('no se cambia la hora después', $$update public.workspace_chat_messages set visible_at = now() where body = 'sorpresa'$$);
+select rls_test.denied('tope de 20 pendientes', $$insert into public.workspace_chat_messages (workspace_id, body, visible_at) select 'b0000000-0000-4000-8000-000000000001', 'x' || i, now() + interval '3 hours' from generate_series(1, 20) i$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('ni el dueño lo lee antes de hora', not exists (select 1 from public.workspace_chat_messages where body = 'sorpresa'));
+select rls_test.denied('ni lo borra', $$delete from public.workspace_chat_messages where body = 'sorpresa'$$);
+select rls_test.ok('solo conoce la próxima fecha', public.next_scheduled_at('b0000000-0000-4000-8000-000000000001') = now() + interval '2 hours');
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.ok('Solo lectura también conoce la fecha', public.next_scheduled_at('b0000000-0000-4000-8000-000000000001') is not null);
+select rls_test.ok('y lee los mensajes normales', exists (select 1 from public.workspace_chat_messages where body = 'hola'));
+select rls_test.denied('pero no programa', $$insert into public.workspace_chat_messages (workspace_id, body, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'x', now() + interval '1 hour')$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('un ajeno no sabe ni la fecha', public.next_scheduled_at('b0000000-0000-4000-8000-000000000001') is null);
+select rls_test.login_anon();
+select rls_test.denied('anon no la consulta', $$select public.next_scheduled_at('b0000000-0000-4000-8000-000000000001')$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000004');
+select rls_test.allowed('la comentarista programa', $$insert into public.workspace_chat_messages (workspace_id, body, visible_at) values ('b0000000-0000-4000-8000-000000000001', 'pendiente', now() + interval '1 hour')$$);
+reset role;
+delete from public.workspace_members where user_id = 'a0000000-0000-4000-8000-000000000004';
+select rls_test.ok('al salir del espacio se cancela lo programado', not exists (select 1 from public.workspace_chat_messages where body = 'pendiente'));
+
+-- Llega la hora (se adelanta el reloj del mensaje, no el del servidor).
+reset role;
+alter table public.workspace_chat_messages disable trigger workspace_chat_block_update;
+update public.workspace_chat_messages set visible_at = now() - interval '1 second' where body = 'sorpresa';
+alter table public.workspace_chat_messages enable trigger workspace_chat_block_update;
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('a su hora lo lee todo el equipo', exists (select 1 from public.workspace_chat_messages where body = 'sorpresa'));
+select rls_test.ok('y ya no hay próxima fecha', public.next_scheduled_at('b0000000-0000-4000-8000-000000000001') is null);
+
 -- Borrar el espacio entero sigue funcionando (cascadas y disparadores).
 select rls_test.login('a0000000-0000-4000-8000-000000000001');
 select rls_test.ok('se puede restringir otra vez', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role', '[]') is not null);

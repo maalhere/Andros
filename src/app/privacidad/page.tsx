@@ -99,7 +99,9 @@ export default function PrivacidadPage() {
           tarjeta enlazada (si la hay), tu identificador, tu nombre visible y tu área (tomados de tu
           perfil por la base de datos) y la fecha. Solo los leen el dueño y los miembros de ese
           espacio; lo borran su autor o el dueño, y se borran al eliminar el espacio. No se incluyen
-          en la Vista Invitado. Al escribir <strong>@IA</strong>, el mensaje y un resumen de las
+          en la Vista Invitado. Si programas un mensaje, hasta su hora solo lo lees tú; el resto del
+          espacio únicamente puede saber la fecha del próximo mensaje programado, no de quién es ni
+          qué dice. Al escribir <strong>@IA</strong>, el mensaje y un resumen de las
           tarjetas del tablero se envían a nuestro proveedor de IA (Google Gemini) para evaluar qué
           tarjetas y áreas afecta; el resultado se guarda en el chat como alerta del espacio.
         </li>

@@ -3,7 +3,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Bot, ClipboardCheck, Inbox, Link2, Loader2, MessagesSquare, Send, Trash2, TriangleAlert, X } from "lucide-react";
+import { Bot, CalendarClock, ClipboardCheck, Inbox, Link2, Loader2, MessagesSquare, Send, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCdeStore } from "@/store/useCdeStore";
 import { useActivityStore } from "@/store/useActivityStore";
 import { useCloudStore } from "@/store/useCloudStore";
@@ -19,6 +19,8 @@ import { CDE_SETUP_HINT } from "@/lib/cde/repository";
 import { deleteChatMessageWithUndo, sendChatMessage } from "@/lib/cde/chatActions";
 import { activeMentionQuery, applyMentionCompletion, suggestMentions, type MentionSuggestion } from "@/lib/cde/mentions";
 import { useInbox, useMentionDirectory, useMyArea, useMyUserId, useUnreadChatCount } from "@/lib/cde/hooks";
+import { formatSchedule, parseSchedule, SCHEDULE_MAX_DAYS, toLocalInput } from "@/lib/cde/schedule";
+import { mentionsAi, parseMentions } from "@/lib/cde/mentions";
 import { focusNodeOnScreen } from "@/lib/canvas/focusNode";
 import { springOrInstant } from "@/lib/motion";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
@@ -201,6 +203,7 @@ const ChatPanel: React.FC<{ reduced: boolean }> = ({ reduced }) => {
         ) : (
           <>
             <MessageList />
+            <ScheduledList />
             {evaluating && (
               <p role="status" className="px-4 py-2 border-t border-andros-border flex items-center gap-2 text-[11px] text-andros-muted">
                 <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" aria-hidden="true" />
@@ -259,6 +262,43 @@ const MessageList: React.FC = () => {
   );
 };
 
+/** Tus mensajes programados: solo los ves tú hasta su hora. */
+const ScheduledList: React.FC = () => {
+  const scheduled = useCdeStore((s) => s.scheduled);
+  const hidden = useCdeStore((s) => s.hiddenIds);
+  const pending = scheduled.filter((m) => !hidden.includes(m.id));
+  if (pending.length === 0) return null;
+  return (
+    <details className="border-t border-andros-border px-4 py-2">
+      <summary className="min-h-11 md:min-h-8 flex items-center gap-1.5 cursor-pointer text-xs text-andros-muted hover:text-andros-primary">
+        <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" />
+        Programados <span className="font-mono tabular-nums">({pending.length})</span>
+      </summary>
+      <ul className="max-h-40 overflow-y-auto space-y-1.5 pt-1">
+        {pending.map((m) => (
+          <li key={m.id} className="flex items-start gap-2 rounded-lg border border-dashed border-andros-border-active p-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] text-andros-accent-ink">
+                <time dateTime={m.visibleAt}>{formatSchedule(m.visibleAt)}</time>
+              </p>
+              <p className="text-xs leading-relaxed text-andros-primary line-clamp-3 break-words">{m.body}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => deleteChatMessageWithUndo(m)}
+              aria-label="Cancelar mensaje programado"
+              title="Cancelar mensaje programado"
+              className="w-11 h-11 md:w-7 md:h-7 shrink-0 rounded-lg flex items-center justify-center text-andros-muted hover:text-andros-danger hover:bg-andros-danger/10 active:scale-[0.96] spring-micro"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+};
+
 const MessageItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
   const uid = useMyUserId();
   const myArea = useMyArea();
@@ -282,7 +322,7 @@ const MessageItem: React.FC<{ message: ChatMessage }> = ({ message }) => {
           <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-andros-muted">
             <span className="font-medium text-andros-primary">{isAlert ? "IA · Alerta unificada" : message.authorName}</span>
             {message.authorArea && !isAlert && <AreaBadge area={message.authorArea} />}
-            <time dateTime={message.createdAt}>{relativeTimeEs(message.createdAt)}</time>
+            <time dateTime={message.visibleAt}>{relativeTimeEs(message.visibleAt)}</time>
           </p>
           {isAlert && <p className="text-[11px] text-andros-muted">Reportado por {message.authorName}{message.alert?.engine === "local" ? " · evaluado sin IA" : ""}</p>}
           <p className="mt-1 text-sm leading-relaxed text-andros-primary whitespace-pre-wrap break-words">
@@ -371,6 +411,10 @@ const Composer: React.FC<{ canIncident: boolean }> = ({ canIncident }) => {
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [anchor, setAnchor] = useState(true);
   const [incident, setIncident] = useState(false);
+  /** Hora elegida (`datetime-local`) o `null` si se envía ahora. */
+  const [schedule, setSchedule] = useState<{ value: string; min: string; max: string } | null>(null);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const scheduleId = useId();
   const selectedNodeId = useWorkspaceStore(primarySelectedId);
   const selectedTitle = useWorkspaceStore((s) => s.nodes.find((n) => n.id === primarySelectedId(s))?.title ?? null);
   const dir = useMentionDirectory();
@@ -415,11 +459,28 @@ const Composer: React.FC<{ canIncident: boolean }> = ({ canIncident }) => {
   const submit = () =>
     guard.run(async () => {
       if (!trimmed || tooLong) return;
+      let visibleAt: string | null = null;
+      if (schedule) {
+        const parsed = parseSchedule(schedule.value, Date.now());
+        if ("error" in parsed) {
+          setScheduleError(parsed.error);
+          document.getElementById(scheduleId)?.focus();
+          return;
+        }
+        if (mentionsAi(parseMentions(trimmed, dir).mentions)) {
+          setScheduleError("Un mensaje programado no puede avisar a @IA: quítalo o envíalo ahora.");
+          return;
+        }
+        visibleAt = parsed.iso;
+      }
+      setScheduleError(null);
       const ok = await sendChatMessage(trimmed, {
         linkedNodeId: anchor && selectedNodeId ? selectedNodeId : null,
-        incident: canIncident && incident,
+        incident: canIncident && incident && !schedule,
+        visibleAt,
       });
       if (ok) {
+        setSchedule(null);
         setBody("");
         setCaret(0);
         setIncident(false);
@@ -538,7 +599,7 @@ const Composer: React.FC<{ canIncident: boolean }> = ({ canIncident }) => {
             </span>
           </label>
         )}
-        {canIncident && (
+        {canIncident && !schedule && (
           <label className="flex items-center gap-2 min-h-11 md:min-h-0 text-[11px] text-andros-muted cursor-pointer">
             <input
               type="checkbox"
@@ -550,21 +611,74 @@ const Composer: React.FC<{ canIncident: boolean }> = ({ canIncident }) => {
           </label>
         )}
       </div>
+      {schedule && (
+        <div className="space-y-1">
+          <label htmlFor={scheduleId} className="block text-[11px] text-andros-muted">
+            El equipo lo verá el
+          </label>
+          <input
+            id={scheduleId}
+            type="datetime-local"
+            value={schedule.value}
+            min={schedule.min}
+            max={schedule.max}
+            onChange={(e) => {
+              const value = e.currentTarget.value;
+              setSchedule((s) => (s ? { ...s, value } : s));
+              setScheduleError(null);
+            }}
+            aria-invalid={scheduleError ? true : undefined}
+            aria-describedby={scheduleError ? `${scheduleId}-error` : undefined}
+            className={`w-full h-11 md:h-9 px-3 rounded-lg bg-andros-canvas border text-sm text-andros-primary focus:outline-none focus:border-andros-border-active ${
+              scheduleError ? "border-andros-danger" : "border-andros-border"
+            }`}
+          />
+          {scheduleError && (
+            <p id={`${scheduleId}-error`} role="alert" className="text-[11px] text-andros-danger">
+              {scheduleError}
+            </p>
+          )}
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <span className={`font-mono tabular-nums text-[11px] ${tooLong ? "text-andros-danger" : "text-andros-muted"}`} aria-live="polite">
           {body.length}/{CHAT_MAX_CHARS}
         </span>
         <button
+          type="button"
+          aria-pressed={schedule !== null}
+          onClick={() => {
+            setScheduleError(null);
+            setSchedule((current) => {
+              if (current) return null;
+              const now = Date.now();
+              return {
+                value: toLocalInput(new Date(now + 60 * 60_000)),
+                min: toLocalInput(new Date(now + 60_000)),
+                max: toLocalInput(new Date(now + SCHEDULE_MAX_DAYS * 86_400_000)),
+              };
+            });
+          }}
+          className={`ml-auto h-11 md:h-9 px-2.5 rounded-lg border text-xs flex items-center gap-1.5 active:scale-[0.96] spring-micro ${
+            schedule
+              ? "border-andros-accent text-andros-accent-ink bg-andros-accent/10"
+              : "border-andros-border text-andros-muted hover:text-andros-primary hover:border-andros-border-active"
+          }`}
+        >
+          <CalendarClock className="w-4 h-4" aria-hidden="true" />
+          Programar
+        </button>
+        <button
           type="submit"
           disabled={!trimmed || tooLong || guard.pending}
-          className="ml-auto h-11 md:h-9 px-3 rounded-lg bg-andros-accent-fill text-white text-xs font-medium flex items-center justify-center gap-1.5 active:scale-[0.96] spring-micro disabled:opacity-50 disabled:pointer-events-none"
+          className=" h-11 md:h-9 px-3 rounded-lg bg-andros-accent-fill text-white text-xs font-medium flex items-center justify-center gap-1.5 active:scale-[0.96] spring-micro disabled:opacity-50 disabled:pointer-events-none"
         >
           {guard.pending ? (
             <Loader2 className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" />
           ) : (
             <Send className="w-4 h-4" aria-hidden="true" />
           )}
-          Enviar
+          {schedule ? "Dejar programado" : "Enviar"}
           <span className="hidden md:inline-flex">
             <Kbd>{modKey} ↵</Kbd>
           </span>

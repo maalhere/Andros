@@ -50,6 +50,8 @@
 --        §4b, §5, §9 y §12. Ejecuta siempre el archivo completo.
 --  25. (Bloque 3) Actividad: space_visits y card_activity (disparador en
 --        workspace_nodes, 30 dias, sin imagenes base64).
+--  26. (Bloque 3) Mensajes programados: visible_at y next_scheduled_at().
+--        Sustituye la politica de lectura y el disparador de autor de §18.
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
@@ -2843,3 +2845,126 @@ create trigger workspace_nodes_log_activity
   for each row
   when (old.payload is distinct from new.payload or old.title is distinct from new.title)
   execute function private.log_card_activity();
+
+-- ============================================================================
+-- 26. (Bloque 3 · feat/scheduled-messages) MENSAJES PROGRAMADOS
+--     · workspace_chat_messages.visible_at: hasta esa hora solo lo lee su autor
+--       (la RLS, no la app, es la que lo oculta). Sin programar, es la de envio.
+--     · next_scheduled_at(ws): SOLO la fecha del proximo mensaje programado del
+--       espacio (ni autor ni texto), para que cada cliente relea el chat a esa
+--       hora. Las menciones se avisan al leerlo, nunca antes.
+--     · Hasta 90 dias de antelacion y 20 pendientes por persona y espacio. Las
+--       alertas de la IA no se programan. No se editan: se borran.
+--     La politica workspace_chat_select y la funcion workspace_chat_fill_author
+--     de esta seccion SUSTITUYEN a las de §18.
+--     Idempotente: se puede ejecutar varias veces sin perder datos.
+-- ============================================================================
+do $$
+begin
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'workspace_chat_messages' and column_name = 'visible_at'
+  ) then
+    alter table public.workspace_chat_messages add column visible_at timestamptz not null default now();
+    -- Los mensajes que ya existian conservan su hora (el chat se ordena por ella).
+    alter table public.workspace_chat_messages disable trigger workspace_chat_block_update;
+    update public.workspace_chat_messages set visible_at = created_at;
+    alter table public.workspace_chat_messages enable trigger workspace_chat_block_update;
+  end if;
+end;
+$$;
+
+create index if not exists workspace_chat_messages_visible_idx
+  on public.workspace_chat_messages (workspace_id, visible_at desc);
+
+-- Quien sale del espacio se lleva lo que tenia programado.
+create or replace function private.drop_scheduled_of_member()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.workspace_chat_messages m
+   where m.workspace_id = old.workspace_id and m.author_id = old.user_id and m.visible_at > now();
+  return null;
+end;
+$$;
+revoke all on function private.drop_scheduled_of_member() from public, anon, authenticated;
+
+drop trigger if exists workspace_members_drop_scheduled on public.workspace_members;
+create trigger workspace_members_drop_scheduled
+  after delete on public.workspace_members
+  for each row execute function private.drop_scheduled_of_member();
+
+-- Igual que §18 (autor, nombre y area de la sesion) y, ademas, la programacion.
+create or replace function public.workspace_chat_fill_author()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  pending integer;
+begin
+  if auth.uid() is null then
+    return new; -- SQL Editor / service role
+  end if;
+  new.author_id := auth.uid();
+  new.author_name := coalesce(public.profile_display_name(auth.uid()), '');
+  new.author_area := coalesce(
+    (select nullif(btrim(m.work_area), '') from public.workspace_members m
+      where m.workspace_id = new.workspace_id and m.user_id = auth.uid()),
+    (select nullif(btrim(w.owner_work_area), '') from public.workspaces w
+      where w.id = new.workspace_id and w.owner_id = auth.uid()),
+    ''
+  );
+  new.created_at := now();
+  if new.kind <> 'message' or new.visible_at is null or new.visible_at <= now() then
+    new.visible_at := now();
+  elsif new.visible_at > now() + interval '90 days' then
+    raise exception 'Un mensaje se programa con 90 días de antelación como máximo.' using errcode = '22023';
+  else
+    -- Serializa las altas de la misma persona: el tope no se salta en paralelo.
+    perform pg_advisory_xact_lock(hashtext('andros-chat-sched:' || new.workspace_id::text || auth.uid()::text));
+    select count(*) into pending from public.workspace_chat_messages m
+      where m.workspace_id = new.workspace_id and m.author_id = auth.uid() and m.visible_at > now();
+    if pending >= 20 then
+      raise exception 'Ya tienes 20 mensajes programados en este espacio.' using errcode = '22023';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop policy if exists "workspace_chat_select" on public.workspace_chat_messages;
+create policy "workspace_chat_select" on public.workspace_chat_messages
+  for select to authenticated
+  using (
+    public.is_workspace_member(workspace_id)
+    and (visible_at <= now() or author_id = (select auth.uid()))
+  );
+
+create or replace function private.next_scheduled_at(ws uuid)
+returns timestamptz
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select min(m.visible_at)
+  from public.workspace_chat_messages m
+  where m.workspace_id = ws and m.visible_at > now() and public.is_workspace_member(ws);
+$$;
+
+create or replace function public.next_scheduled_at(ws uuid)
+returns timestamptz
+language sql
+stable
+set search_path = ''
+as $$ select private.next_scheduled_at(ws); $$;
+
+revoke all on function private.next_scheduled_at(uuid) from public, anon;
+revoke all on function public.next_scheduled_at(uuid) from public, anon;
+grant execute on function private.next_scheduled_at(uuid) to authenticated;
+grant execute on function public.next_scheduled_at(uuid) to authenticated;

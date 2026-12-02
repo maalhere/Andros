@@ -93,7 +93,9 @@ import {
 } from "@/lib/onboarding/tutorialState";
 import { buildLocalSetupPlan, sanitizeSetupTemplates, splitRequestedKinds } from "@/lib/cde/setup";
 import { buildSetupBoard } from "@/lib/cde/setupBoard";
-import { sanitizeChatMessage } from "@/lib/cde/chatModel";
+import { sanitizeChatMessage, sortChat } from "@/lib/cde/chatModel";
+import { SCHEDULE_MAX_DAYS, isScheduled, parseSchedule, revealDelay, splitScheduled, toLocalInput } from "@/lib/cde/schedule";
+import { useCdeStore } from "@/store/useCdeStore";
 import {
   BUILT_IN_TEMPLATES,
   BUILT_IN_TEMPLATE_IDS,
@@ -1017,6 +1019,60 @@ section("9. Tutorial de inicio por cuenta (Sprint 24)");
     "Preferencia de la nube válida o descartada",
     sanitizeTutorialStatus({ status: "skipped", at: T0 }) === "skipped" && sanitizeTutorialStatus("completed") === "completed" && sanitizeTutorialStatus({ status: "x" }) === null
   );
+}
+
+// ----------------------------------------------------------------------------
+section("10. Mensajes programados (Bloque 3)");
+// ----------------------------------------------------------------------------
+{
+  const now = Date.parse("2026-12-01T10:00:00Z");
+  const iso = (ms: number) => new Date(now + ms).toISOString();
+  const msg = (id: string, over: Record<string, unknown> = {}) =>
+    sanitizeChatMessage({ id, workspace_id: "w", author_id: "u-ana", author_name: "Ana", body: id, kind: "message", created_at: iso(-60_000), ...over })!;
+  const plain = msg("a");
+  const later = msg("b", { visible_at: iso(3_600_000), mentions: [{ kind: "user", value: "leo", id: "u-leo" }] });
+  check("Sin visible_at (base anterior) se ve a su hora de envío", plain.visibleAt === plain.createdAt && !isScheduled(plain, now));
+  check("Con hora futura queda aparte", splitScheduled([plain, later], now).visible.length === 1 && splitScheduled([plain, later], now).scheduled[0].id === "b");
+  check("Al llegar la hora pasa a visible", splitScheduled([later], now + 3_600_000).visible.length === 1);
+  check("Una hora inválida no oculta el mensaje", !isScheduled(msg("c", { visible_at: "mañana" }), now));
+  check("El chat se ordena por la hora en que se ve", sortChat([later, msg("d", { created_at: iso(60_000), visible_at: iso(60_000) })]).map((m) => m.id).join() === "d,b");
+
+  check("Hora elegida: vacía, pasada, inmediata y demasiado lejana se rechazan", ["", "x", toLocalInput(new Date(now - 60_000)), toLocalInput(new Date(now)), toLocalInput(new Date(now + (SCHEDULE_MAX_DAYS + 1) * 86_400_000))].every((v) => "error" in parseSchedule(v, now)));
+  const good = parseSchedule(toLocalInput(new Date(now + 7_200_000)), now);
+  check("Hora local → ISO sin desfase", "iso" in good && Date.parse(good.iso) === now + 7_200_000, good);
+  check("Temporizador: sin nada programado no hay", revealDelay(null, now) === null && revealDelay("x", now) === null);
+  check("Temporizador: justo después de la hora, nunca antes", (revealDelay(iso(10_000), now) ?? 0) > 10_000);
+  check("Temporizador: reloj adelantado → reintento tranquilo, no un bucle", (revealDelay(iso(-1), now) ?? 0) >= 5_000);
+  check("Temporizador: más de 24 días no desborda setTimeout", (revealDelay(iso(80 * 86_400_000), now) ?? Infinity) <= 2_147_483_647);
+
+  const store = useCdeStore.getState();
+  store.hydrateSpace("w", { ownerId: "u-own", areas: [], people: [] });
+  const soon = new Date(Date.now() + 3_600_000).toISOString();
+  const mine = msg("e", { visible_at: soon, mentions: [{ kind: "user", value: "leo", id: "u-leo" }] });
+  store.hydrateChat("w", [plain, mine]);
+  check("Lo programado no entra en mensajes (ni avisos, ni bandeja, ni «sin leer»)", useCdeStore.getState().messages.map((m) => m.id).join() === "a" && useCdeStore.getState().scheduled.map((m) => m.id).join() === "e");
+  store.markRead();
+  check("Leer el chat no salta a la hora futura", useCdeStore.getState().lastReadAt === Date.parse(plain.createdAt));
+  store.upsertMessage(msg("e", { visible_at: new Date(now).toISOString() }));
+  check("Al revelarse se mueve sin duplicarse", useCdeStore.getState().messages.map((m) => m.id).join() === "a,e" && useCdeStore.getState().scheduled.length === 0);
+  store.upsertMessage(mine);
+  store.removeMessage("e");
+  check("Cancelarlo lo quita", useCdeStore.getState().scheduled.length === 0 && useCdeStore.getState().messages.length === 1);
+
+  const sync = fs.readFileSync(path.join(root, "src/lib/cde/useCdeSync.ts"), "utf8").replace(/\r\n/g, "\n");
+  check("Los avisos de menciones salen solo de lo visible", /const messages = splitScheduled\(all, Date\.now\(\)\)\.visible;[\s\S]*const fresh = firstLoad \? \[\] : messages\.filter[\s\S]*seen = \{ workspaceId, ids: new Set\(messages\.map/.test(sync));
+  check("Se programa la relectura tras cada lectura y se cancela al salir", sync.includes("void scheduleReveal(workspaceId);") && (sync.match(/cancelReveal\(\);/g) ?? []).length >= 3);
+  const actions = fs.readFileSync(path.join(root, "src/lib/cde/chatActions.ts"), "utf8");
+  check("Programado: ni @IA ni incidencia antes de tiempo", /if \(visibleAt && mentionsAi\(mentions\)\)/.test(actions) && actions.indexOf("if (visibleAt) {") > 0 && actions.indexOf("if (visibleAt) {") < actions.indexOf("if (options.incident"));
+
+  const from = sql.indexOf("-- 26. (Bloque 3");
+  const to = sql.indexOf("-- 27. (Bloque 3");
+  const s26 = sql.slice(from, to > 0 ? to : undefined).replace(/--.*/g, "");
+  check("RLS: oculto hasta su hora salvo para quien lo escribió", /visible_at <= now\(\) or author_id = \(select auth\.uid\(\)\)/.test(s26) && /is_workspace_member\(workspace_id\)/.test(s26));
+  check("RPC: solo devuelve una fecha", /function public\.next_scheduled_at\(ws uuid\)\s+returns timestamptz/.test(s26) && /select min\(m\.visible_at\)/.test(s26));
+  check("La base fija los mismos límites", s26.includes(`interval '${SCHEDULE_MAX_DAYS} days'`) && s26.includes("pending >= 20"));
+  check("Los mensajes anteriores conservan su hora", s26.includes("set visible_at = created_at"));
+  check("Quien sale del espacio se lleva lo programado", s26.includes("workspace_members_drop_scheduled"));
 }
 
 console.log(`\n${passed} correctas · ${failed} fallidas`);

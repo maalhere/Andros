@@ -19,6 +19,8 @@ import { mentionsAi, parseMentions, type Mention, type MentionDirectory } from "
 import { CdeSetupError, deleteChatMessage, insertChatMessage } from "./repository";
 import { evaluateReport, reportCardsFrom } from "./aiClient";
 import { createResolutionCard } from "./resolutionActions";
+import { formatSchedule, isScheduled } from "./schedule";
+import { scheduleCdeRefresh } from "./useCdeSync";
 import type { ChatMessage } from "./chatModel";
 
 /** Áreas y personas del espacio abierto para reconocer menciones. */
@@ -47,6 +49,8 @@ export interface SendOptions {
   linkedNodeId: string | null;
   /** Crear también una Ficha de Resolución (solo dueño y Editor). */
   incident: boolean;
+  /** Programado: hora (ISO) a la que lo verá el equipo. */
+  visibleAt?: string | null;
 }
 
 /** Envía un mensaje. Devuelve `true` si quedó guardado. */
@@ -58,16 +62,27 @@ export async function sendChatMessage(rawBody: string, options: SendOptions): Pr
   if (!supabase || !user || !workspaceId || !body) return false;
   const dir = mentionDirectory();
   const { mentions } = parseMentions(body, dir);
+  const visibleAt = options.visibleAt ?? null;
+  if (visibleAt && mentionsAi(mentions)) {
+    toast({ message: "Un mensaje programado no puede avisar a @IA: quítalo o envíalo ahora.", tone: "error" });
+    return false;
+  }
   let message: ChatMessage;
   try {
-    message = await insertChatMessage(supabase, { workspaceId, body, mentions, linkedNodeId: options.linkedNodeId });
+    message = await insertChatMessage(supabase, { workspaceId, body, mentions, linkedNodeId: options.linkedNodeId, visibleAt });
   } catch (error) {
     handleError(error, "No se pudo enviar el mensaje");
     return false;
   }
   useCdeStore.getState().upsertMessage(message);
   useCdeStore.getState().markRead();
+  // Programado: la sala relee y solo se entera de la próxima fecha.
   notifyRoom(workspaceId);
+  if (visibleAt) {
+    scheduleCdeRefresh(false);
+    toast({ message: `Mensaje programado para el ${formatSchedule(message.visibleAt)}.`, tone: "success" });
+    return true;
+  }
 
   if (options.incident && !isCanvasReadOnly()) {
     const area = mentions.find((m): m is Extract<Mention, { kind: "area" }> => m.kind === "area")?.value;
@@ -157,7 +172,7 @@ async function reportToAi(source: ChatMessage, mentions: Mention[]): Promise<voi
 export function deleteChatMessageWithUndo(message: ChatMessage): void {
   useCdeStore.getState().hideMessage(message.id, true);
   toast({
-    message: "Mensaje borrado.",
+    message: isScheduled(message, Date.now()) ? "Mensaje programado cancelado." : "Mensaje borrado.",
     action: { label: "Deshacer", onAction: () => useCdeStore.getState().hideMessage(message.id, false) },
     onExpire: () => {
       const supabase = getSupabaseBrowserClient();

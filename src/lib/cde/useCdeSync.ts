@@ -6,6 +6,9 @@
 // se leen sus áreas, personas y mensajes con TU RLS. Cada aviso `chat:new` o
 // `cde:changed` de la sala solo provoca una nueva lectura (nunca se aplica lo
 // que trae el mensaje). Respaldo: al volver a la pestaña y cada 60 s.
+// Mensajes programados (§26): la base los oculta hasta su hora; aquí solo se
+// conoce la FECHA del próximo y se relee el chat cuando llega. Los avisos de
+// menciones salen de lo leído, así que nunca se adelantan.
 // Sin sesión (modo local) las áreas viven en este dispositivo y no hay chat.
 // ============================================================================
 
@@ -16,7 +19,8 @@ import { useCdeStore } from "@/store/useCdeStore";
 import { toast } from "@/store/useToastStore";
 import { normalizeAreaName, sanitizeAreaList } from "./areas";
 import { mentionsTarget } from "./mentions";
-import { CdeSetupError, listChatMessages, loadCdeSpace, type CdePerson } from "./repository";
+import { CdeSetupError, listChatMessages, loadCdeSpace, nextScheduledAt, type CdePerson } from "./repository";
+import { revealDelay, splitScheduled } from "./schedule";
 
 const REFRESH_MS = 60_000;
 const LOCAL_KEY = "andros:cde-local:v1";
@@ -84,25 +88,52 @@ export async function refreshCdeSpace(): Promise<void> {
   }
 }
 
+let revealTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelReveal(): void {
+  if (revealTimer) clearTimeout(revealTimer);
+  revealTimer = null;
+}
+
+/** Programa la relectura para cuando llegue el próximo mensaje programado. */
+async function scheduleReveal(workspaceId: string): Promise<void> {
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) return;
+  const token = chatToken;
+  const nextAt = await nextScheduledAt(supabase, workspaceId).catch(() => null);
+  if (token !== chatToken || useCloudStore.getState().workspaceId !== workspaceId) return;
+  cancelReveal();
+  const delay = revealDelay(nextAt, Date.now());
+  if (delay === null) return;
+  revealTimer = setTimeout(() => {
+    revealTimer = null;
+    void refreshChat({ quiet: true });
+  }, delay);
+}
+
 /** Vuelve a leer el chat del espacio abierto y avisa de menciones nuevas. */
 export async function refreshChat(options: { quiet?: boolean } = {}): Promise<void> {
   const supabase = getSupabaseBrowserClient();
   const { user, workspaceId } = useCloudStore.getState();
   const token = ++chatToken;
   if (!supabase || !user || !workspaceId) {
+    cancelReveal();
     useCdeStore.getState().setChatStatus("idle", null);
     return;
   }
   const store = useCdeStore.getState();
   if (!options.quiet || store.chatStatus !== "ready") store.setChatStatus("loading", null);
   try {
-    const messages = await listChatMessages(supabase, workspaceId);
+    const all = await listChatMessages(supabase, workspaceId);
     if (token !== chatToken || useCloudStore.getState().workspaceId !== workspaceId) return;
+    // Lo programado no cuenta como visto: avisará cuando llegue su hora.
+    const messages = splitScheduled(all, Date.now()).visible;
     const firstLoad = seen.workspaceId !== workspaceId;
     const fresh = firstLoad ? [] : messages.filter((m) => !seen.ids.has(m.id));
     seen = { workspaceId, ids: new Set(messages.map((m) => m.id)) };
-    useCdeStore.getState().hydrateChat(workspaceId, messages);
+    useCdeStore.getState().hydrateChat(workspaceId, all);
     useCdeStore.getState().setChatStatus("ready", null);
+    void scheduleReveal(workspaceId);
 
     // Bandeja interna: aviso de las menciones nuevas a ti o a tu área.
     const me = { userId: user.id, area: currentArea() };
@@ -172,6 +203,7 @@ export function useCdeSync(): void {
       unsubscribe();
       document.removeEventListener("visibilitychange", onVisible);
       clearInterval(timer);
+      cancelReveal();
     };
   }, []);
 }

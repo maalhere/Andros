@@ -24,6 +24,12 @@ export class CdeSetupError extends Error {
 
 const MISSING_CODES = new Set(["42P01", "42703", "42883", "PGRST202", "PGRST204", "PGRST205"]);
 const CHAT_COLUMNS = "id, workspace_id, author_id, author_name, author_area, body, mentions, linked_node_id, kind, alert, created_at";
+/** `false` si la base aún no tiene §26 (mensajes programados): el chat funciona igual. */
+let scheduling = true;
+const chatColumns = () => (scheduling ? `${CHAT_COLUMNS}, visible_at` : CHAT_COLUMNS);
+
+export const SCHEDULE_SETUP_HINT =
+  "Los mensajes programados necesitan la sección 26 de supabase/schema.sql. Ejecútala en el SQL Editor de Supabase.";
 const MAX_LOADED = 300;
 
 interface DbError {
@@ -129,12 +135,18 @@ export async function saveMemberArea(supabase: SupabaseClient, workspaceId: stri
 }
 
 export async function listChatMessages(supabase: SupabaseClient, workspaceId: string): Promise<ChatMessage[]> {
-  const { data, error } = await supabase
-    .from("workspace_chat_messages")
-    .select(CHAT_COLUMNS)
-    .eq("workspace_id", workspaceId)
-    .order("created_at", { ascending: false })
-    .limit(MAX_LOADED);
+  const read = () =>
+    supabase
+      .from("workspace_chat_messages")
+      .select(chatColumns())
+      .eq("workspace_id", workspaceId)
+      .order(scheduling ? "visible_at" : "created_at", { ascending: false })
+      .limit(MAX_LOADED);
+  let { data, error } = await read();
+  if (error?.code === "42703" && scheduling) {
+    scheduling = false;
+    ({ data, error } = await read());
+  }
   if (error) fail(error);
   return sortChat(((data ?? []) as unknown[]).map(sanitizeChatMessage).filter((m): m is ChatMessage => m !== null));
 }
@@ -146,11 +158,14 @@ export interface ChatInsert {
   linkedNodeId: string | null;
   kind?: "message" | "ai-alert";
   alert?: Record<string, unknown> | null;
+  /** Hora a la que lo verá el resto (ISO). Sin ella, al momento. */
+  visibleAt?: string | null;
 }
 
 /** El autor, su nombre y su área los pone el trigger: el navegador no los manda. */
 export async function insertChatMessage(supabase: SupabaseClient, input: ChatInsert): Promise<ChatMessage> {
   const kind = input.kind ?? "message";
+  if (input.visibleAt && !scheduling) throw new Error(SCHEDULE_SETUP_HINT);
   const { data, error } = await supabase
     .from("workspace_chat_messages")
     .insert({
@@ -160,13 +175,21 @@ export async function insertChatMessage(supabase: SupabaseClient, input: ChatIns
       linked_node_id: input.linkedNodeId,
       kind,
       alert: kind === "ai-alert" ? input.alert ?? null : null,
+      ...(input.visibleAt ? { visible_at: input.visibleAt } : {}),
     })
-    .select(CHAT_COLUMNS)
+    .select(chatColumns())
     .single();
   if (error) fail(error);
   const message = sanitizeChatMessage(data);
   if (!message) throw new Error("La base devolvió un mensaje inválido.");
   return message;
+}
+
+/** Fecha del próximo mensaje programado del espacio (sin autor ni contenido). */
+export async function nextScheduledAt(supabase: SupabaseClient, workspaceId: string): Promise<string | null> {
+  if (!scheduling) return null;
+  const { data, error } = await supabase.rpc("next_scheduled_at", { ws: workspaceId });
+  return error || typeof data !== "string" ? null : data;
 }
 
 export async function deleteChatMessage(supabase: SupabaseClient, id: string): Promise<void> {

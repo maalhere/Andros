@@ -17,6 +17,7 @@ import type { EngineeringNodeData } from "@/types/workspace";
 import { areaKey, countPeopleByArea } from "./areas";
 import { unifyAlerts, type UnifiedAlert } from "./alerts";
 import { reportAlertsOf } from "./chatModel";
+import { shownAt } from "./schedule";
 import { mentionsTarget, parseMentions, type MentionDirectory } from "./mentions";
 import { countResolutions, listResolutions, trackedAlertIds } from "./resolution";
 
@@ -106,7 +107,7 @@ export function useInbox(): InboxItem[] {
     const items: InboxItem[] = [];
     for (const m of messages) {
       if (hidden.includes(m.id) || !mentionsTarget(m.mentions, me, m.authorId)) continue;
-      const at = Date.parse(m.createdAt) || 0;
+      const at = shownAt(m);
       items.push({
         id: `chat-${m.id}`,
         kind: "chat",
@@ -146,6 +147,6 @@ export function useInbox(): InboxItem[] {
 export function useUnreadChatCount(): number {
   const uid = useMyUserId();
   return useCdeStore((s) =>
-    s.messages.filter((m) => m.authorId !== uid && !s.hiddenIds.includes(m.id) && (Date.parse(m.createdAt) || 0) > s.lastReadAt).length
+    s.messages.filter((m) => m.authorId !== uid && !s.hiddenIds.includes(m.id) && shownAt(m) > s.lastReadAt).length
   );
 }

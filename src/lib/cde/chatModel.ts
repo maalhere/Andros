@@ -7,6 +7,7 @@
 import { sanitizeMentions, type Mention } from "./mentions";
 import { sanitizeReportAlert, type ReportAlert } from "./alerts";
 import { normalizeAreaName } from "./areas";
+import { shownAt } from "./schedule";
 
 export const CHAT_MAX_CHARS = 2000;
 
@@ -24,6 +25,8 @@ export interface ChatMessage {
   alert: ReportAlert | null;
   /** ISO 8601. */
   createdAt: string;
+  /** Cuándo lo ve el resto (§26). Sin programar, la hora de envío. */
+  visibleAt: string;
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -38,6 +41,8 @@ export function sanitizeChatMessage(raw: unknown): ChatMessage | null {
   if (!id || id.length > 64 || !workspaceId || !authorId || !body) return null;
   const createdRaw = str(o.created_at ?? o.createdAt);
   const createdAt = Number.isFinite(Date.parse(createdRaw)) ? createdRaw : new Date(0).toISOString();
+  const visibleRaw = str(o.visible_at ?? o.visibleAt);
+  const visibleAt = Number.isFinite(Date.parse(visibleRaw)) ? visibleRaw : createdAt;
   const linkedRaw = str(o.linked_node_id ?? o.linkedNodeId).trim();
   const authorName = str(o.author_name ?? o.authorName).trim().slice(0, 120) || "Persona de Andros";
   const kind = (o.kind === "ai-alert" ? "ai-alert" : "message") as ChatMessage["kind"];
@@ -62,13 +67,14 @@ export function sanitizeChatMessage(raw: unknown): ChatMessage | null {
     kind: kind === "ai-alert" && !alert ? "message" : kind,
     alert,
     createdAt,
+    visibleAt,
   };
 }
 
-/** Más antiguos primero (el chat se lee de arriba abajo). */
+/** Más antiguos primero, por la hora en que se ven (el chat se lee de arriba abajo). */
 export function sortChat(list: ChatMessage[]): ChatMessage[] {
   return [...list].sort((a, b) => {
-    const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    const diff = shownAt(a) - shownAt(b);
     return diff !== 0 ? diff : a.id.localeCompare(b.id);
   });
 }
