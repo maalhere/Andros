@@ -30,6 +30,7 @@ import {
   Trash2,
   Users,
   X,
+  History,
 } from "lucide-react";
 import { useMarketStore } from "@/store/useMarketStore";
 import { chooseExperienceMode } from "@/lib/billing/entitlements";
@@ -49,6 +50,7 @@ import { openCookiePreferences } from "@/lib/consent";
 import { saveWorkspaceAsTemplate } from "@/lib/templates/applyBlueprint";
 import { usePlanExportStore } from "@/store/usePlanExportStore";
 import { useCanvasReadOnly } from "@/store/useCollabStore";
+import { openActivityPanel } from "@/components/activity/ActivityPanel";
 import { useCommentsStore, useOpenCommentTotal } from "@/store/useCommentsStore";
 import { useCalendarStore } from "@/store/useCalendarStore";
 import { useCollabStore } from "@/store/useCollabStore";
@@ -402,6 +404,13 @@ export const MoreMenu: React.FC = () => {
       icon: <MessageSquare className="w-4 h-4" />,
       onSelect: () => useCommentsStore.getState().openDrawer(null),
       badge: openComments,
+    },
+    {
+      id: "activity",
+      section: "team",
+      label: "Actividad",
+      icon: <History className="w-4 h-4" />,
+      onSelect: openActivityPanel,
     },
     {
       id: "calendar",

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Bot, ClipboardCheck, Inbox, Link2, Loader2, MessagesSquare, Send, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCdeStore } from "@/store/useCdeStore";
+import { useActivityStore } from "@/store/useActivityStore";
 import { useCloudStore } from "@/store/useCloudStore";
 import { useCommentsStore } from "@/store/useCommentsStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
@@ -43,6 +44,7 @@ let suggestionsOpen = false;
 
 export function openWorkspaceChat(tab?: "chat" | "inbox"): void {
   useCommentsStore.getState().closeDrawer();
+  useActivityStore.getState().closePanel();
   useCdeStore.getState().openPanel(tab);
 }
 

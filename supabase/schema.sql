@@ -48,6 +48,8 @@
 --  24. (Bloque 3) Permisos por ficha: sus politicas y funciones SUSTITUYEN a
 --        las de nodos, cables, comentarios, archivos y Vista Invitado de
 --        §4b, §5, §9 y §12. Ejecuta siempre el archivo completo.
+--  25. (Bloque 3) Actividad: space_visits y card_activity (disparador en
+--        workspace_nodes, 30 dias, sin imagenes base64).
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
@@ -2517,3 +2519,327 @@ revoke all on function public.set_card_access(uuid, text, text, text, jsonb) fro
 revoke all on function public.fill_card_values(uuid, text, jsonb) from public, anon;
 grant execute on function public.set_card_access(uuid, text, text, text, jsonb) to authenticated;
 grant execute on function public.fill_card_values(uuid, text, jsonb) to authenticated;
+
+-- ============================================================================
+-- 25. (Bloque 3 · feat/activity-log) ACTIVIDAD DEL ESPACIO
+--     · space_visits: ultima vez que cada persona abrio el espacio (para marcar
+--       «nuevo desde tu ultima visita»). Cada quien ve solo la suya; la fecha la
+--       pone la base (touch_space_visit), nunca el navegador.
+--     · card_activity: que cambio en cada ficha, quien y cuando. La llena un
+--       disparador de workspace_nodes; nadie la escribe desde el navegador.
+--         - Solo si cambia el contenido o el titulo (mover no cuenta).
+--         - Las ediciones de la misma persona en la misma ficha se agrupan en
+--           ventanas de 60 s.
+--         - Nunca guarda imagenes base64, ni rutas o enlaces de archivos, ni
+--           conversaciones de IA; cada valor se recorta a 120 caracteres y cada
+--           entrada a 12 cambios.
+--         - Se conserva 30 dias: lo mas antiguo no se ve y se va borrando.
+--         - Sigue los permisos de la ficha (§24).
+--       Si el registro falla, la ficha se guarda igual.
+--     Idempotente: se puede ejecutar varias veces sin perder datos.
+-- ============================================================================
+create table if not exists public.space_visits (
+  user_id       uuid not null references auth.users (id) on delete cascade,
+  workspace_id  uuid not null references public.workspaces (id) on delete cascade,
+  last_seen_at  timestamptz not null default now(),
+  primary key (user_id, workspace_id)
+);
+
+alter table public.space_visits enable row level security;
+revoke all on public.space_visits from anon, authenticated;
+grant select on public.space_visits to authenticated;
+grant all on public.space_visits to service_role;
+
+drop policy if exists "space_visits_select_own" on public.space_visits;
+create policy "space_visits_select_own" on public.space_visits
+  for select to authenticated using (user_id = (select auth.uid()));
+
+-- Anota tu visita y devuelve la anterior (NULL la primera vez).
+create or replace function private.touch_space_visit(ws uuid)
+returns timestamptz
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  previous timestamptz;
+begin
+  if auth.uid() is null or not public.is_workspace_member(ws) then
+    return null;
+  end if;
+  select v.last_seen_at into previous
+    from public.space_visits v where v.user_id = auth.uid() and v.workspace_id = ws
+    for update;
+  insert into public.space_visits (user_id, workspace_id, last_seen_at)
+  values (auth.uid(), ws, now())
+  on conflict (user_id, workspace_id) do update set last_seen_at = excluded.last_seen_at;
+  return previous;
+end;
+$$;
+
+create or replace function public.touch_space_visit(ws uuid)
+returns timestamptz
+language sql
+volatile
+set search_path = ''
+as $$ select private.touch_space_visit(ws); $$;
+
+revoke all on function private.touch_space_visit(uuid) from public, anon;
+revoke all on function public.touch_space_visit(uuid) from public, anon;
+grant execute on function private.touch_space_visit(uuid) to authenticated;
+grant execute on function public.touch_space_visit(uuid) to authenticated;
+
+create table if not exists public.card_activity (
+  id            bigint generated always as identity primary key,
+  workspace_id  uuid not null references public.workspaces (id) on delete cascade,
+  node_id       text not null,
+  node_type     text not null,
+  node_title    text not null default '' check (char_length(node_title) <= 200),
+  actor_id      uuid references auth.users (id) on delete set null,
+  actor_name    text not null default '' check (char_length(actor_name) <= 120),
+  -- [{ "k": que cambio, "from"?: antes, "to"?: despues }]
+  changes       jsonb not null default '[]'::jsonb
+                check (jsonb_typeof(changes) = 'array' and octet_length(changes::text) <= 20000),
+  edit_count    integer not null default 1,
+  first_at      timestamptz not null default now(),
+  last_at       timestamptz not null default now()
+);
+
+create index if not exists card_activity_ws_idx on public.card_activity (workspace_id, last_at desc);
+create index if not exists card_activity_group_idx
+  on public.card_activity (workspace_id, node_id, actor_id, first_at desc);
+create index if not exists card_activity_age_idx on public.card_activity (last_at);
+
+alter table public.card_activity enable row level security;
+revoke all on public.card_activity from anon, authenticated;
+grant select on public.card_activity to authenticated;
+grant all on public.card_activity to service_role;
+
+drop policy if exists "card_activity_select" on public.card_activity;
+create policy "card_activity_select" on public.card_activity
+  for select to authenticated
+  using (
+    last_at > now() - interval '30 days'
+    and private.card_rank_by_id(workspace_id, node_id) >= 1
+  );
+
+-- Imagenes incrustadas fuera del registro (y de la comparacion).
+create or replace function private.strip_base64(data jsonb)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select case
+    when data is null then null
+    when position(';base64,' in data::text) = 0 then data
+    else regexp_replace(data::text, '"data:[A-Za-z0-9.+/-]{1,80};base64,[A-Za-z0-9+/=]*"', '"[imagen]"', 'g')::jsonb
+  end;
+$$;
+
+-- Valor corto y seguro para mostrar (NULL = no se muestra).
+create or replace function private.activity_value(data jsonb)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select case jsonb_typeof(data)
+    when 'string' then case
+      when (data #>> '{}') like '%;base64,%' then '[imagen]'
+      else left(regexp_replace(data #>> '{}', '\s+', ' ', 'g'), 120)
+    end
+    when 'number' then left(data #>> '{}', 40)
+    when 'boolean' then case when data = 'true'::jsonb then 'Sí' else 'No' end
+    when 'null' then ''
+  end;
+$$;
+
+create or replace function private.activity_change(key text, before jsonb, after jsonb)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'k', left(key, 80),
+    'from', private.activity_value(before),
+    'to', private.activity_value(after)
+  ));
+$$;
+
+-- Que cambio entre dos versiones de una ficha (lista corta).
+create or replace function private.card_diff(kind text, old_title text, new_title text, old_data jsonb, new_data jsonb)
+returns jsonb
+language plpgsql
+immutable
+set search_path = ''
+as $$
+declare
+  before jsonb := private.strip_base64(coalesce(old_data, '{}'::jsonb));
+  after  jsonb := private.strip_base64(coalesce(new_data, '{}'::jsonb));
+  -- Estado interno, archivos y textos que ya salen por otra via.
+  skip constant text[] := array[
+    'downloadUrl', 'storagePath', 'checksum', 'errorMessage', 'status', 'uploadProgress',
+    'contentVersion', 'lastModifiedMs', 'richTextHtml', 'contextFingerprint', 'messages', 'summary'
+  ];
+  out_list jsonb := '[]'::jsonb;
+  item record;
+begin
+  if old_title is distinct from new_title then
+    out_list := out_list || private.activity_change('title', to_jsonb(coalesce(old_title, '')), to_jsonb(coalesce(new_title, '')));
+  end if;
+
+  if kind = 'form-sheet-node' then
+    for item in
+      select coalesce(n.f ->> 'label', o.f ->> 'label', 'Campo') as label, o.f as was, n.f as now_is
+        from (select e ->> 'id' as id, e as f, ord from jsonb_array_elements(
+                case when jsonb_typeof(before -> 'fields') = 'array' then before -> 'fields' else '[]'::jsonb end
+              ) with ordinality as t(e, ord)) o
+        full join (select e ->> 'id' as id, e as f, ord from jsonb_array_elements(
+                case when jsonb_typeof(after -> 'fields') = 'array' then after -> 'fields' else '[]'::jsonb end
+              ) with ordinality as t(e, ord)) n on n.id = o.id
+       where (o.f - 'needsReview') is distinct from (n.f - 'needsReview')
+       order by coalesce(n.ord, o.ord)
+       limit 12
+    loop
+      if item.was is null then
+        out_list := out_list || jsonb_build_object('k', left(item.label, 80), 'add', true);
+      elsif item.now_is is null then
+        out_list := out_list || jsonb_build_object('k', left(item.label, 80), 'del', true);
+      elsif item.was -> 'value' is distinct from item.now_is -> 'value' then
+        out_list := out_list || private.activity_change(item.label, item.was -> 'value', item.now_is -> 'value');
+      else
+        out_list := out_list || jsonb_build_object('k', left(item.label, 80));
+      end if;
+    end loop;
+    if before #> '{resolution,status}' is distinct from after #> '{resolution,status}' then
+      out_list := out_list || private.activity_change('resolution', before #> '{resolution,status}', after #> '{resolution,status}');
+    end if;
+    before := before - 'fields' - 'resolution';
+    after := after - 'fields' - 'resolution';
+  elsif kind in ('budget-sheet-node', 'calc-latex-node') then
+    for item in
+      select coalesce(n.key, o.key) as address, o.value -> 'raw' as was, n.value -> 'raw' as now_is
+        from (select * from jsonb_each(case when jsonb_typeof(before -> 'gridCells') = 'object' then before -> 'gridCells' else '{}'::jsonb end)) o
+        full join (select * from jsonb_each(case when jsonb_typeof(after -> 'gridCells') = 'object' then after -> 'gridCells' else '{}'::jsonb end)) n
+          on n.key = o.key
+       where (o.value -> 'raw') is distinct from (n.value -> 'raw')
+       order by length(coalesce(n.key, o.key)), coalesce(n.key, o.key)
+       limit 12
+    loop
+      out_list := out_list || private.activity_change(item.address, coalesce(item.was, '""'::jsonb), coalesce(item.now_is, '""'::jsonb));
+    end loop;
+    before := before - 'gridCells';
+    after := after - 'gridCells';
+  end if;
+
+  for item in
+    select coalesce(n.key, o.key) as key, o.value as was, n.value as now_is
+      from jsonb_each(before) o
+      full join jsonb_each(after) n on n.key = o.key
+     where o.value is distinct from n.value
+       and coalesce(n.key, o.key) <> all (skip)
+     order by 1
+     limit 12
+  loop
+    out_list := out_list || private.activity_change(item.key, item.was, item.now_is);
+  end loop;
+
+  return (select coalesce(jsonb_agg(c order by ord), '[]'::jsonb)
+            from jsonb_array_elements(out_list) with ordinality as t(c, ord) where ord <= 12);
+end;
+$$;
+
+-- Une dos listas de cambios del mismo minuto: se conserva el «antes» original.
+create or replace function private.merge_changes(earlier jsonb, later jsonb)
+returns jsonb
+language sql
+immutable
+set search_path = ''
+as $$
+  select coalesce(jsonb_agg(m.c order by m.ord), '[]'::jsonb)
+  from (
+    select case
+             when n.c is null then o.c
+             when o.c is null then n.c
+             when o.c ? 'from' then (n.c - 'from') || jsonb_build_object('from', o.c -> 'from')
+             else n.c
+           end as c,
+           coalesce(o.ord, 1000 + n.ord) as ord
+      from (select c, ord from jsonb_array_elements(earlier) with ordinality as t(c, ord)) o
+      full join (select c, ord from jsonb_array_elements(later) with ordinality as t(c, ord)) n
+        on n.c ->> 'k' = o.c ->> 'k'
+     order by 2
+     limit 12
+  ) m
+  -- Volvio a quedar como estaba: no es un cambio.
+  where not (m.c ? 'from' and m.c ? 'to' and m.c -> 'from' = m.c -> 'to');
+$$;
+
+create or replace function private.log_card_activity()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  diff jsonb;
+  merged jsonb;
+  recent record;
+begin
+  if auth.uid() is null then
+    return null; -- SQL Editor / service role
+  end if;
+  diff := private.card_diff(new.type, old.title, new.title, old.payload, new.payload);
+  if diff = '[]'::jsonb then
+    return null;
+  end if;
+
+  select a.id, a.changes into recent
+    from public.card_activity a
+   where a.workspace_id = new.workspace_id and a.node_id = new.id and a.actor_id = auth.uid()
+     and a.first_at > now() - interval '60 seconds'
+   order by a.first_at desc
+   limit 1
+   for update;
+
+  if found then
+    merged := private.merge_changes(recent.changes, diff);
+    if merged = '[]'::jsonb then
+      delete from public.card_activity a where a.id = recent.id;
+    else
+      update public.card_activity a
+         set changes = merged, edit_count = a.edit_count + 1, last_at = now(), node_title = left(new.title, 200)
+       where a.id = recent.id;
+    end if;
+    return null;
+  end if;
+
+  insert into public.card_activity (workspace_id, node_id, node_type, node_title, actor_id, actor_name, changes)
+  values (new.workspace_id, new.id, new.type, left(new.title, 200), auth.uid(),
+          coalesce(public.profile_display_name(auth.uid()), ''), diff);
+  -- Retencion: cada alta se lleva lo caducado (de cualquier espacio), por lotes.
+  delete from public.card_activity a
+   where a.id in (select b.id from public.card_activity b
+                   where b.last_at < now() - interval '30 days' order by b.last_at limit 200);
+  return null;
+exception when others then
+  raise warning 'card_activity: %', sqlerrm;
+  return null; -- El registro nunca impide guardar la ficha.
+end;
+$$;
+
+revoke all on function private.strip_base64(jsonb) from public, anon, authenticated;
+revoke all on function private.activity_value(jsonb) from public, anon, authenticated;
+revoke all on function private.activity_change(text, jsonb, jsonb) from public, anon, authenticated;
+revoke all on function private.card_diff(text, text, text, jsonb, jsonb) from public, anon, authenticated;
+revoke all on function private.merge_changes(jsonb, jsonb) from public, anon, authenticated;
+revoke all on function private.log_card_activity() from public, anon, authenticated;
+
+drop trigger if exists workspace_nodes_log_activity on public.workspace_nodes;
+create trigger workspace_nodes_log_activity
+  after update on public.workspace_nodes
+  for each row
+  when (old.payload is distinct from new.payload or old.title is distinct from new.title)
+  execute function private.log_card_activity();

@@ -282,6 +282,95 @@ select rls_test.ok('sin excepciones guardadas', not exists (select 1 from public
 select rls_test.login('a0000000-0000-4000-8000-000000000003');
 select rls_test.allowed('y el editor vuelve a editarla', $$update public.workspace_nodes set title = 'Abierta' where id = 'secreta'$$);
 
+-- ----------------------------------------------------------------------------
+-- 6. §25: actividad y visitas
+-- ----------------------------------------------------------------------------
+reset role;
+delete from public.card_activity where workspace_id = 'b0000000-0000-4000-8000-000000000001';
+insert into public.workspace_nodes (workspace_id, id, owner_id, type, title, payload) values
+  ('b0000000-0000-4000-8000-000000000001', 'reg', 'a0000000-0000-4000-8000-000000000001', 'form-sheet-node', 'Registro',
+   '{"category":"General","fields":[
+      {"id":"f1","type":"text","label":"Nombre","fieldKey":"nombre","value":""},
+      {"id":"f2","type":"photo","label":"Foto","fieldKey":"foto","value":null,"photos":[]}],"attachments":[]}'),
+  ('b0000000-0000-4000-8000-000000000001', 'hoja', 'a0000000-0000-4000-8000-000000000001', 'budget-sheet-node', 'Hoja',
+   '{"columns":[{"label":"A"}],"gridCells":{"A1":{"raw":"1","computed":"1"}},"rows":8}');
+
+select rls_test.login('a0000000-0000-4000-8000-000000000002');
+select rls_test.allowed('editora mueve', $$update public.workspace_nodes set position_x = 10, sort_order = 5 where id = 'reg'$$);
+select rls_test.ok('mover no es actividad', not exists (select 1 from public.card_activity where node_id = 'reg'));
+select rls_test.allowed('editora llena un campo', $$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,0,value}', '"Ana"') where id = 'reg'$$);
+select rls_test.allowed('y lo corrige', $$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,0,value}', '"Ana María"'), title = 'Registro 2' where id = 'reg'$$);
+select rls_test.ok('dos ediciones del mismo minuto son una entrada, con el «antes» original', (
+  select count(*) = 1 and max(edit_count) = 2 and max(node_title) = 'Registro 2'
+     and bool_and(changes @> '[{"k":"Nombre","from":"","to":"Ana María"},{"k":"title","from":"Registro","to":"Registro 2"}]')
+  from public.card_activity where node_id = 'reg'));
+select rls_test.ok('la firma es de quien edita', (select bool_and(actor_id = 'a0000000-0000-4000-8000-000000000002') from public.card_activity where node_id = 'reg'));
+
+select rls_test.allowed('editora añade una foto', format(
+  $f$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,1,photos}', '[{"id":"p","src":"data:image/webp;base64,%s","thumb":"data:image/png;base64,QUJD","name":"plano.png"}]') where id = 'reg'$f$, repeat('QUJD', 5000)));
+select rls_test.ok('ninguna imagen llega al registro', (select bool_and(changes::text not like '%QUJD%' and octet_length(changes::text) < 8000) from public.card_activity where node_id = 'reg'));
+select rls_test.allowed('la misma foto recomprimida', $$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,1,photos,0,src}', '"data:image/webp;base64,WFla"') where id = 'reg'$$);
+select rls_test.ok('recomprimir una imagen no es actividad', (select max(edit_count) = 3 from public.card_activity where node_id = 'reg'));
+
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.allowed('otra persona cambia otra cosa', $$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,0,label}', '"Nombre completo"') where id = 'reg'$$);
+select rls_test.ok('su entrada va aparte', (select count(*) = 2 from public.card_activity where node_id = 'reg'));
+select rls_test.allowed('celdas', $$update public.workspace_nodes set payload = jsonb_set(jsonb_set(payload, '{gridCells,A1,raw}', '"2"'), '{gridCells,B2}', '{"raw":"=A1"}') where id = 'hoja'$$);
+select rls_test.ok('cada celda con su antes y su después', (select changes @> '[{"k":"A1","from":"1","to":"2"},{"k":"B2","from":"","to":"=A1"}]' from public.card_activity where node_id = 'hoja'));
+select rls_test.allowed('deshacer en el mismo minuto', $$update public.workspace_nodes set payload = '{"columns":[{"label":"A"}],"gridCells":{"A1":{"raw":"1","computed":"1"}},"rows":8}' where id = 'hoja'$$);
+select rls_test.ok('lo que vuelve a quedar igual desaparece del registro', not exists (select 1 from public.card_activity where node_id = 'hoja'));
+select rls_test.allowed('40 celdas de golpe', $$update public.workspace_nodes set payload = jsonb_set(payload, '{gridCells}', (select jsonb_object_agg('A' || i, jsonb_build_object('raw', repeat('x', 500))) from generate_series(1, 40) i)) where id = 'hoja'$$);
+select rls_test.ok('el diff queda acotado', (select jsonb_array_length(changes) = 12 and octet_length(changes::text) < 8000 from public.card_activity where node_id = 'hoja'));
+select rls_test.denied('nadie escribe el registro', $$insert into public.card_activity (workspace_id, node_id, node_type) values ('b0000000-0000-4000-8000-000000000001', 'reg', 'x')$$);
+select rls_test.denied('ni lo edita', $$update public.card_activity set actor_name = 'otro'$$);
+select rls_test.denied('ni lo borra', $$delete from public.card_activity$$);
+select rls_test.denied('ni llama al comparador', $$select private.card_diff('x', '', '', '{}', '{}')$$);
+
+reset role;
+update public.card_activity set first_at = now() - interval '61 seconds' where node_id = 'hoja';
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.allowed('una edición pasado el minuto', $$update public.workspace_nodes set payload = jsonb_set(payload, '{rows}', '20') where id = 'hoja'$$);
+select rls_test.ok('abre otra entrada', (select count(*) = 2 from public.card_activity where node_id = 'hoja'));
+
+-- Un texto que parece una imagen no rompe el guardado.
+select rls_test.allowed('texto con «;base64,» y comillas', $$update public.workspace_nodes set payload = jsonb_set(payload, '{fields,0,value}', '"data:image/png;base64,abc\" raro"') where id = 'reg'$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000005');
+select rls_test.ok('Solo lectura ve la actividad', exists (select 1 from public.card_activity where node_id = 'reg'));
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('ajeno no', not exists (select 1 from public.card_activity));
+select rls_test.login_anon();
+select rls_test.denied('anon no', $$select 1 from public.card_activity$$);
+select rls_test.denied('anon no anota visitas', $$select public.touch_space_visit('b0000000-0000-4000-8000-000000000001')$$);
+
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('el dueño restringe la ficha', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'reg', 'restricted', 'role', '[]') is not null);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('su actividad se oculta con ella (también la propia)', not exists (select 1 from public.card_activity where node_id = 'reg'));
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.allowed('el dueño la borra', $$delete from public.workspace_nodes where id = 'reg'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('y sigue oculta después', not exists (select 1 from public.card_activity where node_id = 'reg'));
+
+reset role;
+update public.card_activity set last_at = now() - interval '31 days', first_at = now() - interval '31 days' where node_id = 'hoja';
+select rls_test.login('a0000000-0000-4000-8000-000000000003');
+select rls_test.ok('a los 30 días deja de verse', not exists (select 1 from public.card_activity where node_id = 'hoja'));
+select rls_test.allowed('una edición nueva', $$update public.workspace_nodes set title = 'Hoja nueva' where id = 'hoja'$$);
+reset role;
+select rls_test.ok('y lo caducado se borra', not exists (select 1 from public.card_activity where last_at < now() - interval '30 days'));
+
+select rls_test.login('a0000000-0000-4000-8000-000000000004');
+select rls_test.ok('primera visita: sin fecha anterior', public.touch_space_visit('b0000000-0000-4000-8000-000000000001') is null);
+select rls_test.ok('segunda visita: devuelve la anterior', public.touch_space_visit('b0000000-0000-4000-8000-000000000001') is not null);
+select rls_test.denied('la fecha no se falsea', $$update public.space_visits set last_seen_at = '2000-01-01'$$);
+select rls_test.login('a0000000-0000-4000-8000-000000000001');
+select rls_test.ok('ni el dueño ve las visitas ajenas', not exists (select 1 from public.space_visits));
+select rls_test.login('a0000000-0000-4000-8000-000000000006');
+select rls_test.ok('un ajeno no anota visitas', public.touch_space_visit('b0000000-0000-4000-8000-000000000001') is null);
+reset role;
+select rls_test.ok('una fila por persona y espacio', (select count(*) = 1 from public.space_visits where workspace_id = 'b0000000-0000-4000-8000-000000000001'));
+
 -- Borrar el espacio entero sigue funcionando (cascadas y disparadores).
 select rls_test.login('a0000000-0000-4000-8000-000000000001');
 select rls_test.ok('se puede restringir otra vez', public.set_card_access('b0000000-0000-4000-8000-000000000001', 'secreta', 'restricted', 'role', '[]') is not null);

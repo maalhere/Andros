@@ -78,6 +78,13 @@ export default function PrivacidadPage() {
           copia .zip.
         </li>
         <li>
+          <strong>Actividad del espacio</strong>: al editar una ficha se registra qué campo o celda
+          cambió (con un extracto corto del antes y el después), quién lo hizo y cuándo. Nunca se
+          guardan imágenes, archivos ni conversaciones de IA. Lo ven los miembros que pueden ver
+          esa ficha y se conserva <strong>30 días</strong>. También guardamos la fecha de tu última
+          visita a cada espacio para marcar lo nuevo; solo la ves tú.
+        </li>
+        <li>
           <strong>Comentarios del tablero</strong>: guardamos el texto de cada comentario, la
           tarjeta a la que está anclado (si la hay), tu identificador, el nombre visible con el que
           lo firmaste, la fecha y si está resuelto. Solo los ven el dueño y los miembros de ese

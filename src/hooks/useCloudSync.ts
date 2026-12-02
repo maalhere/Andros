@@ -52,6 +52,8 @@ import {
 } from "@/lib/access/cardAccess";
 import { isMissingCardAccess, readOwnGrants } from "@/lib/access/cardAccessRepository";
 import { emitCardsSaved } from "@/lib/collab/cardSignals";
+import { touchSpaceVisit } from "@/lib/activity/repository";
+import { useActivityStore } from "@/store/useActivityStore";
 import { sanitizeCanvasStrokes } from "@/lib/canvas/inkGeometry";
 import { getDesktopBridge, type AndrosDesktopBridge } from "@/lib/printer/printerClient";
 import {
@@ -83,6 +85,8 @@ import { sanitizeCalendarCard } from "@/lib/calendar/calendarCard";
 import { guardSpaceCreation } from "@/lib/billing/entitlements";
 
 const SAVE_DEBOUNCE_MS = 1200;
+/** Cada cuánto se anota que sigues en el espacio (actividad, §25). */
+const VISIT_TOUCH_MS = 5 * 60_000;
 /** Duración de los enlaces de descarga firmados (7 días). */
 const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7;
 /** Esperas antes de reintentar una subida fallida (conexión lenta o cortada). */
@@ -684,6 +688,22 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     timer = null;
     cloud().setWorkspaceId(null);
   };
+
+  // --------------------------------------------------------------------------
+  // Visitas (§25): al abrir, al salir y cada 5 minutos con la pestaña a la vista
+  // --------------------------------------------------------------------------
+
+  const touchVisit = async (opening = false): Promise<void> => {
+    const ws = workspaceId;
+    if (!ws || !userId || disposed || collabGuest) return;
+    const previous = await touchSpaceVisit(supabase, ws);
+    // Solo al abrir: «nuevo desde tu última visita» no cambia mientras trabajas.
+    if (opening && workspaceId === ws && !disposed) useActivityStore.getState().setVisit(ws, previous);
+  };
+
+  const visitTimer = setInterval(() => {
+    if (ready && document.visibilityState === "visible") void touchVisit();
+  }, VISIT_TOUCH_MS);
 
   // --------------------------------------------------------------------------
   // Guardado incremental (solo filas que cambiaron)
@@ -1435,6 +1455,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       workspaceId = wsId;
       rowOwnerId = ownerForRows;
       cloud().setWorkspaceId(wsId);
+      useActivityStore.getState().setVisit(wsId, null);
+      void touchVisit(true);
 
       const nodeRows = cards.rows;
       const nodeFromRow = (row: NodeRow) => rowToNode(row, cards.grants.get(row.id) ?? null);
@@ -1554,6 +1576,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
     if (ready && !wasCollabGuest) {
       await uploadChain;
       await syncNow();
+      await touchVisit();
     }
     resetSession();
     userId = uid;
@@ -1817,6 +1840,7 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
   // Si el usuario cambia de pestaña o cierra, se guarda sin esperar el debounce.
   const handleVisibility = () => {
     if (document.visibilityState === "hidden" && timer) void syncNow();
+    if (document.visibilityState === "hidden" && ready) void touchVisit();
     // Al volver: por si cambiaron permisos mientras la pestaña no escuchaba la sala.
     if (document.visibilityState === "visible") void refreshCardAccess();
   };
@@ -1837,7 +1861,9 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
 
   return {
     flush: async () => {
-      if (ready) await syncNow();
+      if (!ready) return;
+      await syncNow();
+      await touchVisit();
     },
     pause: () => {
       resetSession();
@@ -1900,6 +1926,8 @@ function startCloudEngine(supabase: SupabaseClient): CloudEngine {
       queueUploads();
     },
     stop: () => {
+      void touchVisit();
+      clearInterval(visitTimer);
       disposed = true;
       resetSession();
       authListener.subscription.unsubscribe();

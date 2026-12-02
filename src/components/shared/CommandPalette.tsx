@@ -42,6 +42,7 @@ import {
   Swords,
   Terminal,
   Wallet,
+  History,
 } from "lucide-react";
 import { useFormulaCreatorStore } from "@/store/useFormulaCreatorStore";
 import { usePendingStore } from "@/store/usePendingStore";
@@ -54,6 +55,7 @@ import { useMarketStore } from "@/store/useMarketStore";
 import { chooseExperienceMode } from "@/lib/billing/entitlements";
 import { useIsExpert, useSettingsStore } from "@/store/useSettingsStore";
 import { useCanvasReadOnly, useCollabStore } from "@/store/useCollabStore";
+import { openActivityPanel } from "@/components/activity/ActivityPanel";
 import { useSocialStore } from "@/store/useSocialStore";
 import { useCommentsStore } from "@/store/useCommentsStore";
 import { useCalendarStore } from "@/store/useCalendarStore";
@@ -324,6 +326,14 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
         keywords: "comentar notas revision feedback hilo resolver",
         icon: <MessageSquare className="w-4 h-4" />,
         run: () => useCommentsStore.getState().openDrawer(null),
+      },
+      {
+        id: "activity",
+        group: "Acciones",
+        label: "Actividad del espacio",
+        keywords: "actividad historial cambios quien edito registro",
+        icon: <History className="w-4 h-4" />,
+        run: openActivityPanel,
       },
       {
         id: "google-calendar",

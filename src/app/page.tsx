@@ -51,6 +51,7 @@ import { UnifiedAlertsBar } from "@/components/cde/UnifiedAlertsBar";
 import { WorkspaceChatPanel } from "@/components/cde/WorkspaceChatPanel";
 import { useCdeSync } from "@/lib/cde/useCdeSync";
 import { CommentsDrawer } from "@/components/comments/CommentsDrawer";
+import { ActivityPanel } from "@/components/activity/ActivityPanel";
 import { useCommentsSync } from "@/lib/comments/useCommentsSync";
 import { useExternalCalendarReturn } from "@/lib/calendar/calendarReturn";
 import { useCalendarStore } from "@/store/useCalendarStore";
@@ -165,6 +166,7 @@ export default function AndrosWorkspacePage() {
       <ShareWorkspaceModal />
       <CardPermissionsModal />
       <CommentsDrawer />
+      <ActivityPanel />
       <WorkspaceChatPanel />
       {calendarMounted && <CalendarSyncModal />}
       <UsernameSetupModal />
