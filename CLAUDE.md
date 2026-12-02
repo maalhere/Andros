@@ -33,3 +33,17 @@
 - Borrados destructivos con «Deshacer» (`src/lib/canvas/undoable.ts` + Toaster). Envíos con `useSubmitGuard` (sin duplicados por doble clic).
 - Atajos: ⌘K/Ctrl+K paleta de comandos; letras solo en escritorio (`src/hooks/useGlobalShortcuts.ts`). Pistas `<Kbd>` solo en escritorio.
 - Iconos Lucide con el trazo por defecto (2); nada de cursivas decorativas, insignias de relleno ni etiquetas redundantes.
+
+## MAPA RÁPIDO
+- Sesión: `src/lib/supabase/{client,server,authHeader}.ts` · OAuth: `src/app/auth/callback/route.ts` · login Google: `src/hooks/useCloudSync.ts`. No hay middleware: la protección es por ruta /api (`getRequestUser`) + RLS (`supabase/schema.sql`).
+- Precios y límites: `src/lib/billing/planLimits.ts` (fuente única) → textos en `src/lib/plans.ts` → landing en `src/components/landing/LandingOverlay.tsx`. Datos públicos: `src/lib/site.ts`.
+- IA: rutas en `src/app/api/oracle/*` y `src/app/api/ai/*`; Gemini en `src/lib/ai/gemini.ts`; cuota en `src/lib/ai/{freeQuota,serverQuota}.ts`; llaves en `.env.local` (`GEMINI_API_KEY`) y BYOK en `useAiProvidersStore`.
+
+## REGLAS DE TRABAJO (pitch en vivo)
+Estas reglas tienen prioridad sobre la regla de no hacer preguntas técnicas abiertas: antes de desplegar, de tocar precios o de cambiar supabase/schema.sql, pregunta siempre.
+- No tocar `src/lib/plans.ts` ni `src/lib/billing/planLimits.ts` sin permiso explícito.
+- No modificar `supabase/schema.sql` ni las políticas RLS sin permiso explícito.
+- No desplegar (vercel, git push a la rama de producción) sin permiso explícito.
+- Nunca mostrar, copiar ni subir a Git el contenido de `.env.local`.
+- Las llaves BYOK no se guardan ni se registran en logs del servidor.
+- Antes de dar algo por terminado: `npm run lint` y `npm run build` sin errores; si se tocó su área, el `verify:*` correspondiente (precios/planes → `verify:billing`).
