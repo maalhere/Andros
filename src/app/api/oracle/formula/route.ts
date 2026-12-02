@@ -19,7 +19,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import katex from "katex";
 import { callGeminiHedged, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { resolveQuotaCaller, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, resolveQuotaCaller } from "@/lib/ai/serverQuota";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { FORMULA_FUNCTION_NAMES } from "@/lib/math/formulaEval";
 import { normalizeUnit } from "@/lib/math/formulaBinding";
@@ -135,7 +135,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<FormulaGe
   // (Sprint 21) Tope del plan de quien llama (15 o 150 al día con sesión; por IP sin ella).
   const usingServerKey = !userKey;
   const quota = usingServerKey ? await resolveQuotaCaller(request) : null;
-  if (quota && !serverQuotaAllows(quota.key, quota.limit)) {
+  if (quota && !(await quotaAllows(quota))) {
     return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } });
   }
 
@@ -155,7 +155,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<FormulaGe
 
   try {
     let { raw, model } = await ask(baseContent, TOTAL_BUDGET_MS);
-    if (quota) serverQuotaConsume(quota.key);
+    if (quota) await quotaConsume(quota);
     let draft = toDraft(raw, fields);
 
     // Una sola corrección si el borrador no pasó la validación y queda tiempo.

@@ -16,7 +16,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { callGeminiHedged, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { resolveQuotaCaller, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, resolveQuotaCaller } from "@/lib/ai/serverQuota";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { clipCleanly, MAX_TOTAL_CHARS } from "@/lib/canvas/contextGraph";
 import {
@@ -156,7 +156,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<AutofillR
   // (Sprint 21) Tope del plan de quien llama (15 o 150 al día con sesión; por IP sin ella).
   const usingServerKey = !userKey;
   const quota = usingServerKey ? await resolveQuotaCaller(request) : null;
-  if (quota && !serverQuotaAllows(quota.key, quota.limit)) {
+  if (quota && !(await quotaAllows(quota))) {
     return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } });
   }
 
@@ -186,7 +186,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<AutofillR
       thinkingLevel: "low",
     });
     const json = typeof raw === "string" ? parseJsonText(raw) : raw;
-    if (quota) serverQuotaConsume(quota.key);
+    if (quota) await quotaConsume(quota);
     const result = sanitizeAutofillResult(json, sheets, context ? `${source}\n${context}` : source);
     // Toda ficha pedida vuelve, aunque el modelo la haya omitido (queda vacía).
     const fallbackGroup = result.sheets[0]?.group ?? "Lote";

@@ -211,9 +211,17 @@ async function main(): Promise<void> {
   for (let i = 15; i < 150; i += 1) serverQuotaConsume(proQuota.key);
   check("Pro: la 151.ª se rechaza", !serverQuotaAllows(proQuota.key, proQuota.limit));
   check("sin sesión: respaldo por IP = Básico × 2", IP_FALLBACK_LIMIT === 30);
-  const aiRoutes = walk("src/app/api").filter((f) => /serverQuotaAllows\(/.test(read(f)));
-  const singleArg = aiRoutes.filter((f) => /serverQuotaAllows\([^,()]+\)/.test(read(f)));
-  check(`las ${aiRoutes.length} rutas de IA pasan el tope del plan`, aiRoutes.length >= 10 && singleArg.length === 0, singleArg);
+  // (fix/ai-limits) Las rutas usan el contador compartido (Supabase §22 con
+  // respaldo en memoria): comprobar antes con `quotaAllows(quota)` y sumar
+  // SOLO tras una respuesta lograda con `quotaConsume(quota)`.
+  const aiRoutes = walk("src/app/api").filter((f) => /quotaAllows\(/.test(read(f)));
+  const legacy = walk("src/app/api").filter((f) => /serverQuotaAllows\(|serverQuotaConsume\(/.test(read(f)));
+  const unpaired = aiRoutes.filter((f) => !/quotaConsume\(/.test(read(f)));
+  check(`las ${aiRoutes.length} rutas de IA pasan el tope del plan`, aiRoutes.length >= 10 && unpaired.length === 0, unpaired);
+  check("ninguna ruta usa solo el contador en memoria", legacy.length === 0, legacy);
+  const userQuotaRoutes = aiRoutes.filter((f) => /quotaForUser\(/.test(read(f)));
+  const withoutSession = userQuotaRoutes.filter((f) => !/quotaForUser\([^;]*caller\.supabase\)/.test(read(f)));
+  check("las rutas con sesión pasan su cliente (contador en Supabase)", withoutSession.length === 0, withoutSession);
   const ipRoutes = aiRoutes.filter((f) => /clientIp\(/.test(read(f)));
   check("ninguna ruta de IA cuenta solo por IP", ipRoutes.length === 0, ipRoutes);
 
@@ -329,6 +337,24 @@ async function main(): Promise<void> {
   check("workspace_live_cap() solo para miembros", s21.includes("when not public.is_workspace_member(ws_id) then null"));
   check(`trigger de espacios: máx. ${free.maxSpaces} en Básico`, s21.includes(`if owned >= ${free.maxSpaces} then`) && s21.includes("before insert on public.workspaces"));
   check("idempotente (drop … if exists antes de crear)", /drop trigger if exists workspaces_enforce_plan_limit/.test(s21) && /drop policy if exists "user_subscriptions_select_own"/.test(s21));
+
+  // --------------------------------------------------------------------------
+  section("8. Esquema SQL §22 (cuota de IA en la base de datos)");
+  const s22Start = sql.indexOf("-- 22. (fix/ai-limits)");
+  const s22 = s22Start >= 0 ? sql.slice(s22Start) : "";
+  check("sección §22 presente", s22.includes("create table if not exists public.ai_usage"));
+  check(
+    `tope SQL = planLimits (${pro.aiDailyQueries} Pro / ${free.aiDailyQueries} Básico)`,
+    new RegExp(`= 'pro' then ${pro.aiDailyQueries} else ${free.aiDailyQueries} end`).test(s22)
+  );
+  check("RLS activada y tabla cerrada al navegador", s22.includes("alter table public.ai_usage enable row level security;") && s22.includes("revoke all on public.ai_usage from anon, authenticated;"));
+  check("sin políticas sobre ai_usage", !/create policy[^;]*on public\.ai_usage/i.test(s22));
+  check("suma atómica que nunca pasa del tope", /on conflict \(user_id, day\) do update\s+set count = u\.count \+ 1\s+where u\.count < lim/.test(s22));
+  const s22Fns = ["ai_daily_limit_for", "ai_quota_status", "consume_ai_quota"];
+  check("funciones security definer con search_path vacío", s22Fns.every((fn) => new RegExp(`function public\\.${fn}\\([^)]*\\)[\\s\\S]*?security definer\\s+set search_path = ''`).test(s22)));
+  check("ninguna función ejecutable por anon", s22Fns.every((fn) => new RegExp(`revoke all on function public\\.${fn}\\([^)]*\\) from public, anon`).test(s22)));
+  check("el tope interno no se expone al navegador", s22.includes("revoke all on function public.ai_daily_limit_for(uuid) from public, anon, authenticated;"));
+  check("quien llama solo cuenta lo suyo (auth.uid(), sin argumentos)", /function public\.consume_ai_quota\(\)/.test(s22) && /function public\.ai_quota_status\(\)/.test(s22));
 
   // --------------------------------------------------------------------------
   console.log(`\n${passed} correctas · ${failed} fallidas`);

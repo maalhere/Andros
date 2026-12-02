@@ -17,7 +17,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callGemini, ProviderFailure } from "@/lib/ai/gemini";
 import { keywordAnalyze, mergeModeration, sanitizeTags } from "@/lib/arena/keywordTagger";
-import { quotaForUser, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, quotaForUser } from "@/lib/ai/serverQuota";
 import { getUserPlan } from "@/lib/billing/serverPlan";
 import { getRequestUser } from "@/lib/supabase/server";
 import {
@@ -108,9 +108,8 @@ export async function POST(request: NextRequest): Promise<NextResponse<ArenaAnal
     });
   }
   // (Sprint 21) Tope del plan de la persona (15 o 150 al día), leído de Supabase.
-  const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId));
-  const quotaKey = quota.key;
-  if (!serverQuotaAllows(quotaKey, quota.limit)) {
+  const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId), caller.supabase);
+  if (!(await quotaAllows(quota))) {
     return NextResponse.json({
       ...keywordAnalyze(draft),
       notice: "Etiquetas generadas con el analizador local: alcanzaste el tope diario de IA gratuita. Puedes publicar igual.",
@@ -137,7 +136,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<ArenaAnal
     );
     const obj = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     if (!obj.tags && !obj.moderation) throw new Error("Respuesta sin etiquetas");
-    serverQuotaConsume(quotaKey);
+    await quotaConsume(quota);
     return NextResponse.json({
       tags: sanitizeTags(obj.tags, draft),
       moderation: mergeModeration(obj.moderation, draft),

@@ -1744,3 +1744,102 @@ drop trigger if exists workspaces_enforce_plan_limit on public.workspaces;
 create trigger workspaces_enforce_plan_limit
   before insert on public.workspaces
   for each row execute function public.workspaces_enforce_plan_limit();
+
+-- ============================================================================
+-- 22. (fix/ai-limits) CUOTA DIARIA DE IA POR PERSONA, EN LA BASE DE DATOS
+--     Antes el contador vivia en la memoria de cada instancia de Vercel y se
+--     reiniciaba en cada arranque en frio. Ahora es uno solo por persona.
+--     · ai_usage: una fila por (persona, dia UTC). Nadie la lee ni la escribe
+--       desde el navegador: solo las dos funciones de abajo.
+--     · ai_quota_status(): lo usado hoy y el tope del plan de quien llama.
+--     · consume_ai_quota(): suma 1 de forma atomica y NUNCA pasa del tope;
+--       devuelve el total del dia, o NULL si ya estaba en el tope.
+--     · El tope sale de public.user_plan(auth.uid()) en SQL: 15 Basico /
+--       150 Pro (mismos numeros que src/lib/billing/planLimits.ts; lo
+--       comprueba npm run verify:billing). El navegador no puede elegirlo.
+--     · Con clave propia (BYOK) no se llama a nada de esto.
+--     Idempotente: se puede ejecutar varias veces sin perder datos.
+-- ============================================================================
+
+create table if not exists public.ai_usage (
+  user_id  uuid not null references auth.users (id) on delete cascade,
+  day      date not null,
+  count    integer not null default 0 check (count >= 0),
+  primary key (user_id, day)
+);
+
+alter table public.ai_usage enable row level security;
+
+-- Sin politicas y sin permisos para el navegador: solo las funciones.
+revoke all on public.ai_usage from anon, authenticated;
+grant all on public.ai_usage to service_role;
+
+-- Tope diario de una cuenta (uso interno).
+create or replace function public.ai_daily_limit_for(uid uuid)
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case when public.user_plan(uid) = 'pro' then 150 else 15 end;
+$$;
+
+revoke all on function public.ai_daily_limit_for(uuid) from public, anon, authenticated;
+
+-- Lo usado hoy y el tope de quien llama (sin argumentos: siempre uno mismo).
+create or replace function public.ai_quota_status()
+returns table (used integer, quota integer)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select
+    coalesce((
+      select u.count from public.ai_usage u
+      where u.user_id = auth.uid()
+        and u.day = (timezone('utc', now()))::date
+    ), 0),
+    public.ai_daily_limit_for(auth.uid())
+  where auth.uid() is not null;
+$$;
+
+revoke all on function public.ai_quota_status() from public, anon;
+grant execute on function public.ai_quota_status() to authenticated;
+
+-- Suma una consulta lograda. Atomica: dos peticiones a la vez nunca pasan el tope.
+create or replace function public.consume_ai_quota()
+returns integer
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  uid   uuid := auth.uid();
+  today date := (timezone('utc', now()))::date;
+  lim   integer;
+  total integer;
+begin
+  if uid is null then
+    return null;
+  end if;
+  lim := public.ai_daily_limit_for(uid);
+
+  insert into public.ai_usage as u (user_id, day, count)
+  values (uid, today, 1)
+  on conflict (user_id, day) do update
+    set count = u.count + 1
+    where u.count < lim
+  returning u.count into total;
+
+  -- Limpieza: solo se guardan los ultimos 7 dias de esta persona.
+  delete from public.ai_usage where user_id = uid and day < today - 7;
+
+  return total;
+end;
+$$;
+
+revoke all on function public.consume_ai_quota() from public, anon;
+grant execute on function public.consume_ai_quota() to authenticated;

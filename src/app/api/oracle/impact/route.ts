@@ -15,7 +15,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { callGeminiHedged, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { resolveQuotaCaller, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, resolveQuotaCaller } from "@/lib/ai/serverQuota";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { clipCleanly, MAX_TOTAL_CHARS } from "@/lib/canvas/contextGraph";
 import {
@@ -163,7 +163,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<ImpactRes
   // (Sprint 21) Tope del plan de quien llama (15 o 150 al día con sesión; por IP sin ella).
   const usingServerKey = !userKey;
   const quota = usingServerKey ? await resolveQuotaCaller(request) : null;
-  if (quota && !serverQuotaAllows(quota.key, quota.limit)) {
+  if (quota && !(await quotaAllows(quota))) {
     return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } });
   }
 
@@ -200,7 +200,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<ImpactRes
       thinkingLevel: "low",
     });
     const json = typeof raw === "string" ? parseJsonText(raw) : raw;
-    if (quota) serverQuotaConsume(quota.key);
+    if (quota) await quotaConsume(quota);
     const alerts = alertsFromAi(json, neighbors);
     return reply({ ok: true, hasConflict: alerts.length > 0, alerts, model });
   } catch (error) {

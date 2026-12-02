@@ -6,12 +6,19 @@
 //     (`user_subscriptions`): 15/día en Plan Básico y 150/día en Andros Pro.
 //   · Sin sesión → clave `ip:<dirección>` con el tope del Plan Básico × 2
 //     (margen para quien comparte IP: escuela, oficina, evento).
-// En memoria y por instancia: en serverless se reinicia con cada arranque en
-// frío, así que es un freno de abusos; el contador amable vive en el cliente
-// (`useAiQuotaStore`) con los mismos números.
+//
+// (fix/ai-limits) Con sesión, el contador vive en Supabase (`ai_usage`,
+// schema.sql §22): es el mismo en todas las instancias de Vercel y no se
+// reinicia en cada arranque en frío. `quotaAllows` lee lo usado hoy antes de
+// llamar a la IA y `quotaConsume` suma 1 SOLO tras una respuesta lograda (un
+// fallo del modelo no gasta cupo); la suma es atómica y nunca pasa del tope.
+// Si la §22 aún no se ejecutó (o Supabase falla), se usa el contador en
+// memoria de antes: la IA nunca se cae por esto.
+// Sin sesión sigue en memoria por instancia (freno de abusos por IP).
 // ============================================================================
 
 import type { NextRequest } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { FREE_DAILY_LIMIT, dailyLimitMessage } from "@/lib/ai/freeQuota";
 import { aiDailyLimit, type PlanId } from "@/lib/billing/planLimits";
 import { getUserPlan } from "@/lib/billing/serverPlan";
@@ -61,11 +68,23 @@ export interface QuotaCaller {
   plan: PlanId;
   userId: string | null;
   message: string;
+  /** Cliente con la sesión de quien llama: contador en Supabase. `null` → memoria. */
+  supabase: SupabaseClient | null;
 }
 
-/** Tope para una persona con sesión, según su plan (sin red: para pruebas). */
-export function quotaForUser(userId: string, plan: PlanId): QuotaCaller {
-  return { key: serverQuotaKey({ userId }), limit: aiDailyLimit(plan), plan, userId, message: dailyLimitMessage(plan) };
+/**
+ * Tope para una persona con sesión, según su plan. Sin `supabase` (pruebas
+ * o rutas antiguas) el contador es el de memoria.
+ */
+export function quotaForUser(userId: string, plan: PlanId, supabase: SupabaseClient | null = null): QuotaCaller {
+  return {
+    key: serverQuotaKey({ userId }),
+    limit: aiDailyLimit(plan),
+    plan,
+    userId,
+    message: dailyLimitMessage(plan),
+    supabase,
+  };
 }
 
 /**
@@ -74,12 +93,54 @@ export function quotaForUser(userId: string, plan: PlanId): QuotaCaller {
  */
 export async function resolveQuotaCaller(request: NextRequest): Promise<QuotaCaller> {
   const user = await getRequestUser(request).catch(() => null);
-  if (user) return quotaForUser(user.userId, await getUserPlan(user.supabase, user.userId));
+  if (user) return quotaForUser(user.userId, await getUserPlan(user.supabase, user.userId), user.supabase);
   return {
     key: serverQuotaKey({ ip: clientIp(request.headers) }),
     limit: IP_FALLBACK_LIMIT,
     plan: "free",
     userId: null,
     message: dailyLimitMessage("free"),
+    supabase: null,
   };
+}
+
+// ----------------------------------------------------------------------------
+// Contador en Supabase (schema.sql §22) con respaldo en memoria
+// ----------------------------------------------------------------------------
+
+/** Si la §22 no existe, no se vuelve a intentar hasta pasado este tiempo. */
+const DB_RETRY_MS = 10 * 60 * 1000;
+let dbUnavailableUntil = 0;
+
+function dbQuotaUsable(quota: QuotaCaller): quota is QuotaCaller & { supabase: SupabaseClient; userId: string } {
+  return Boolean(quota.supabase && quota.userId) && Date.now() >= dbUnavailableUntil;
+}
+
+function markDbUnavailable(error: { code?: string; message?: string }): void {
+  dbUnavailableUntil = Date.now() + DB_RETRY_MS;
+  // Sin datos personales: solo el código del error.
+  console.warn("[ai-quota] contador de Supabase no disponible; se usa memoria.", error.code ?? "sin código");
+}
+
+/** ¿Le queda cupo hoy? Con sesión lo decide Supabase (mismo número en todas las instancias). */
+export async function quotaAllows(quota: QuotaCaller): Promise<boolean> {
+  if (dbQuotaUsable(quota)) {
+    const { data, error } = await quota.supabase.rpc("ai_quota_status");
+    const row = (Array.isArray(data) ? data[0] : data) as { used?: unknown; quota?: unknown } | null;
+    if (!error && row && typeof row.used === "number" && typeof row.quota === "number") {
+      return row.used < row.quota;
+    }
+    if (error) markDbUnavailable(error);
+  }
+  return serverQuotaAllows(quota.key, quota.limit);
+}
+
+/** Suma una consulta lograda. En Supabase es atómica y nunca pasa del tope. */
+export async function quotaConsume(quota: QuotaCaller): Promise<void> {
+  if (dbQuotaUsable(quota)) {
+    const { error } = await quota.supabase.rpc("consume_ai_quota");
+    if (!error) return;
+    markDbUnavailable(error);
+  }
+  serverQuotaConsume(quota.key);
 }

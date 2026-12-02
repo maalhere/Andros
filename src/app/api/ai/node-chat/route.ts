@@ -20,7 +20,7 @@ import { NextRequest, NextResponse } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { callGemini, ProviderFailure } from "@/lib/ai/gemini";
 import { parseJsonText } from "@/lib/ai/jsonText";
-import { quotaForUser, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, quotaForUser, type QuotaCaller } from "@/lib/ai/serverQuota";
 import { getUserPlan } from "@/lib/billing/serverPlan";
 import { getRequestUser } from "@/lib/supabase/server";
 import type {
@@ -355,7 +355,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<NodeChatR
 
   // (Sprint 17B) Clave de Gemini del servidor: exige sesión y cuenta por persona.
   const usingServerKey = provider === "gemini" && !req.apiKey?.trim() && Boolean(process.env.GEMINI_API_KEY?.trim());
-  let quotaKey: string | null = null;
+  let userQuota: QuotaCaller | null = null;
   if (usingServerKey) {
     const caller = await getRequestUser(request);
     if (!caller) {
@@ -370,9 +370,9 @@ export async function POST(request: NextRequest): Promise<NextResponse<NodeChatR
       );
     }
     // (Sprint 21) Tope del plan de la persona, leído de Supabase: 15 o 150 al día.
-    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId));
-    quotaKey = quota.key;
-    if (!serverQuotaAllows(quota.key, quota.limit)) {
+    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId), caller.supabase);
+    userQuota = quota;
+    if (!(await quotaAllows(quota))) {
       return NextResponse.json({ error: { code: "daily_limit", message: quota.message } }, { status: 429 });
     }
   }
@@ -384,7 +384,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<NodeChatR
         : provider === "anthropic"
           ? await chatClaude(req, system, turns)
           : await chatOpenAI(req, system, turns);
-    if (quotaKey) serverQuotaConsume(quotaKey);
+    if (userQuota) await quotaConsume(userQuota);
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof ChatError) {

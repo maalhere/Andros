@@ -14,7 +14,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { callGeminiHedged, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { quotaForUser, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, quotaForUser, type QuotaCaller } from "@/lib/ai/serverQuota";
 import { getUserPlan } from "@/lib/billing/serverPlan";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { getRequestUser } from "@/lib/supabase/server";
@@ -120,7 +120,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeReport
     return reply({ ok: false, issue: { code: "missing_key", message: "La IA no está configurada en el servidor: evalué el reporte sin IA." } });
   }
 
-  let quotaKey: string | null = null;
+  let userQuota: QuotaCaller | null = null;
   if (!userKey) {
     const caller = await getRequestUser(request);
     if (!caller) {
@@ -130,9 +130,9 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeReport
       );
     }
     // (Sprint 21) Tope del plan de la persona (15 o 150 al día), leído de Supabase.
-    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId));
-    quotaKey = quota.key;
-    if (!serverQuotaAllows(quota.key, quota.limit)) return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } }, 429);
+    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId), caller.supabase);
+    userQuota = quota;
+    if (!(await quotaAllows(quota))) return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } }, 429);
   }
 
   const sections = [
@@ -155,7 +155,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeReport
       thinkingLevel: "low",
     });
     const json = typeof raw === "string" ? parseJsonText(raw) : raw;
-    if (quotaKey) serverQuotaConsume(quotaKey);
+    if (userQuota) await quotaConsume(userQuota);
     return reply({ ok: true, evaluation: evaluationFromAi(json, cards, areas, message), model });
   } catch (error) {
     if (error instanceof ProviderFailure) return reply({ ok: false, issue: error.issue });

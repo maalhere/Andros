@@ -13,7 +13,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { callGemini, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { resolveQuotaCaller, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, resolveQuotaCaller } from "@/lib/ai/serverQuota";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { blueprintFromAi, type BoardBlueprint } from "@/lib/templates/blueprint";
 import type { OracleIssue } from "@/types/oracle";
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<Blueprint
   // (Sprint 21) Tope del plan de quien llama (15 o 150 al día con sesión; por IP sin ella).
   const usingServerKey = !userKey;
   const quota = usingServerKey ? await resolveQuotaCaller(request) : null;
-  if (quota && !serverQuotaAllows(quota.key, quota.limit)) {
+  if (quota && !(await quotaAllows(quota))) {
     return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } });
   }
 
@@ -97,7 +97,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<Blueprint
     });
     // `callGemini` ya tolera ```json; si el modelo devolvió un texto suelto, se reintenta el parseo.
     const json = typeof raw === "string" ? parseJsonText(raw) : raw;
-    if (quota) serverQuotaConsume(quota.key);
+    if (quota) await quotaConsume(quota);
     return reply({ ok: true, blueprint: blueprintFromAi(json, prompt), model });
   } catch (error) {
     if (error instanceof ProviderFailure) return reply({ ok: false, issue: error.issue });

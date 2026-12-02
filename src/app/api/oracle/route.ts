@@ -41,7 +41,7 @@ import {
   type ModelRequest,
 } from "@/lib/ai/gemini";
 import { extractStreamingStringField, parseJsonText, repairLatexControlChars } from "@/lib/ai/jsonText";
-import { resolveQuotaCaller, serverQuotaAllows, serverQuotaConsume, type QuotaCaller } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, resolveQuotaCaller, type QuotaCaller } from "@/lib/ai/serverQuota";
 
 /** Streaming: el primer fragmento sale en ~1 s; 60 s cubre incluso documentos largos en Vercel. */
 export const maxDuration = 60;
@@ -451,7 +451,7 @@ async function runOracle(run: OracleRun, hooks: OracleHooks = {}): Promise<Oracl
 
   // Tope diario de la clave del servidor: el del plan con sesión; por IP sin ella.
   const quota = usingServerKey ? run.quota : null;
-  const overServerQuota = Boolean(quota && !serverQuotaAllows(quota.key, quota.limit));
+  const overServerQuota = Boolean(quota && !(await quotaAllows(quota)));
 
   let issue: OracleIssue | null = overServerQuota && quota ? { code: "daily_limit", message: quota.message } : null;
 
@@ -488,7 +488,7 @@ async function runOracle(run: OracleRun, hooks: OracleHooks = {}): Promise<Oracl
         }
         const done = parsedRaw ? finish(parsedRaw, "gemini", model) : null;
         if (done) {
-          if (quota) serverQuotaConsume(quota.key);
+          if (quota) await quotaConsume(quota);
           return done;
         }
         // JSON inválido pero terminado con normalidad: no tiene sentido reintentar.
@@ -500,7 +500,7 @@ async function runOracle(run: OracleRun, hooks: OracleHooks = {}): Promise<Oracl
             : "La IA respondió en un formato inesperado. Vuelve a intentarlo.",
         };
         if (streamedReply.trim() && mode === "canvas") {
-          if (quota) serverQuotaConsume(quota.key);
+          if (quota) await quotaConsume(quota);
           return { reply: streamedReply.trim(), actions: [], engine: "gemini", model, issue };
         }
         break;

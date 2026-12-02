@@ -12,7 +12,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { callGemini, ProviderFailure, type ModelRequest } from "@/lib/ai/gemini";
-import { quotaForUser, serverQuotaAllows, serverQuotaConsume } from "@/lib/ai/serverQuota";
+import { quotaAllows, quotaConsume, quotaForUser, type QuotaCaller } from "@/lib/ai/serverQuota";
 import { getUserPlan } from "@/lib/billing/serverPlan";
 import { parseJsonText } from "@/lib/ai/jsonText";
 import { getRequestUser } from "@/lib/supabase/server";
@@ -62,7 +62,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeSetupR
     return reply({ ok: false, issue: { code: "missing_key", message: "La IA no está configurada en el servidor: usaré las fichas base sin IA." } });
   }
 
-  let quotaKey: string | null = null;
+  let userQuota: QuotaCaller | null = null;
   if (!userKey) {
     const caller = await getRequestUser(request);
     if (!caller) {
@@ -72,9 +72,9 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeSetupR
       );
     }
     // (Sprint 21) Tope del plan de la persona (15 o 150 al día), leído de Supabase.
-    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId));
-    quotaKey = quota.key;
-    if (!serverQuotaAllows(quota.key, quota.limit)) return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } }, 429);
+    const quota = quotaForUser(caller.userId, await getUserPlan(caller.supabase, caller.userId), caller.supabase);
+    userQuota = quota;
+    if (!(await quotaAllows(quota))) return reply({ ok: false, issue: { code: "daily_limit", message: quota.message } }, 429);
   }
 
   const req: ModelRequest = {
@@ -97,7 +97,7 @@ export async function POST(request: NextRequest): Promise<NextResponse<CdeSetupR
     if (templates.length === 0) {
       return reply({ ok: false, issue: { code: "unavailable", message: "La IA no devolvió fichas válidas: usaré las fichas base sin IA." } });
     }
-    if (quotaKey) serverQuotaConsume(quotaKey);
+    if (userQuota) await quotaConsume(userQuota);
     return reply({ ok: true, templates, model });
   } catch (error) {
     if (error instanceof ProviderFailure) return reply({ ok: false, issue: error.issue });
