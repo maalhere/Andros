@@ -173,7 +173,9 @@ export default function PrivacidadPage() {
         </li>
         <li>
           <strong>«Llenar fichas con IA»</strong>: solo al pulsar el botón se envían a Google Gemini
-          el texto que pegas y los nombres de los campos de las fichas elegidas (nunca las fotos).
+          el texto que pegas, los nombres de los campos de las fichas elegidas, lo que ya tengan
+          escrito (para no proponer lo mismo) y un resumen de las fichas conectadas; nunca las fotos
+          ni las fichas restringidas. La IA solo propone: nada cambia hasta que lo aceptas.
           El servidor de Andros no guarda ese texto. Con la clave compartida del servidor se aplica
           el límite diario de consultas gratis; con tu propia clave (BYOK) la petición se hace a tu
           cuenta de Google.
@@ -449,7 +451,7 @@ export default function PrivacidadPage() {
           la tarjeta editada (antes y después del cambio) y el de sus tarjetas conectadas; las
           alertas resultantes solo se comparten por el canal en vivo con quienes están en tu
           espacio y no se guardan en la nube. Si usas «Llenar fichas con IA», se envían el texto
-          que pegas y el esquema de las fichas elegidas (sin fotos). Si usas «Generar fórmula con
+          que pegas y los campos de las fichas elegidas con su contenido (sin fotos). Si usas «Generar fórmula con
           IA», se envían tu descripción y los nombres de los campos numéricos del tablero (sin sus
           valores). Si exportas con «Sintetizar y ordenar con IA», se envían el texto y los datos de
           las tarjetas del espacio y tu instrucción opcional, nunca las fotos. Si conectas Google

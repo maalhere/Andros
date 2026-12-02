@@ -14,7 +14,7 @@ import type { EngineeringNodeData, NodeConnection, SpreadsheetCell } from "@/typ
 import { budgetTable } from "@/lib/budget/budgetSheet";
 import { eventLine, sortedOwnEvents } from "@/lib/calendar/calendarCard";
 import { SHEET_COLUMN_LETTERS, computeSheet, rawOfCells } from "@/lib/canvas/sheet";
-import { allPhotos, formatFieldValue } from "@/lib/forms/formSchema";
+import { allPhotos, formatFieldValue, isSuggestedField } from "@/lib/forms/formSchema";
 import {
   expressionLatex,
   formatVariableValue,
@@ -282,7 +282,7 @@ function sectionFromNode(node: EngineeringNodeData, graph: FormulaGraph): PlanSe
       const rows = fields.map((f) => {
         const value = formatFieldValue(f);
         const unit = value && f.unit && f.type === "number" ? ` ${f.unit}` : "";
-        return [f.label, value ? `${value}${unit}${f.needsReview ? " (revisar)" : ""}` : "—"];
+        return [f.label, value ? `${value}${unit}${isSuggestedField(f) ? " (sugerido)" : f.needsReview ? " (revisar)" : ""}` : "—"];
       });
       const images = allPhotos(data)
         .slice(0, 8)

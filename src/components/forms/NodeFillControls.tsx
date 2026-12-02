@@ -13,6 +13,7 @@ import {
   defaultPicks,
   neighborIds,
   nodeReferenceOptions,
+  splitFillPlan,
   type FillSuggestion,
 } from "@/lib/forms/nodeFill";
 import { applyNodeFill } from "@/lib/forms/nodeFillActions";
@@ -42,9 +43,14 @@ function useNeighbors(nodeId: string) {
   }, [nodeId, nodes, connections]);
 }
 
-export const NodeFillButton: React.FC<{ node: FormSheetEngineeringNode }> = ({ node }) => {
+/** `fillOnly`: permiso «Solo llenar contenido» (solo datos literales, sin área). */
+export const NodeFillButton: React.FC<{ node: FormSheetEngineeringNode; fillOnly?: boolean }> = ({ node, fillOnly = false }) => {
   const { neighbors } = useNeighbors(node.id);
-  const plan = useMemo(() => buildFillSuggestions(node, neighbors), [node, neighbors]);
+  const plan = useMemo(() => {
+    const full = buildFillSuggestions(node, neighbors);
+    return fillOnly ? { ...full, area: null, suggestions: full.suggestions.filter((s) => !s.inferred) } : full;
+  }, [node, neighbors, fillOnly]);
+  const groups = splitFillPlan(plan);
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [withArea, setWithArea] = useState(true);
@@ -88,6 +94,22 @@ export const NodeFillButton: React.FC<{ node: FormSheetEngineeringNode }> = ({ n
     setOpen(false);
   };
 
+  const suggestionRow = (s: FillSuggestion) => (
+    <li key={s.id}>
+      <label className="min-h-11 md:min-h-8 flex items-start gap-2 text-[12px] text-andros-primary cursor-pointer">
+        <input type="checkbox" checked={picked.has(s.id)} onChange={() => toggle(s)} className="mt-1 w-4 h-4 shrink-0 accent-[var(--accent-fill)]" />
+        <span className="min-w-0">
+          <span className="font-medium">{s.fieldLabel}:</span> <span className="break-words">{s.value.slice(0, 120)}</span>
+          <span className="block text-[11px] text-andros-muted truncate">
+            {FACT_LABELS[s.kind]} desde «{s.sourceTitle}»
+            {s.inferred && <span className="text-andros-warning"> · Sugerido</span>}
+            {s.overwrites && <span className="text-andros-warning"> · sobrescribe «{s.currentValue.slice(0, 30)}»</span>}
+          </span>
+        </span>
+      </label>
+    </li>
+  );
+
   return (
     <div className={open ? "w-full space-y-1.5" : undefined}>
       <button type="button" onClick={onClick} aria-expanded={simple ? undefined : open} className={CHIP}>
@@ -107,8 +129,11 @@ export const NodeFillButton: React.FC<{ node: FormSheetEngineeringNode }> = ({ n
           }}
         >
           <p className="text-[11px] text-andros-muted">
-            Elige qué copiar. Los campos que ya llenaste quedan sin marcar: márcalos solo si quieres sobrescribirlos.
+            Elige qué copiar. Los datos deducidos quedan marcados «Sugerido» hasta que los confirmes.
           </p>
+          {(plan.area || groups.empty.length > 0) && (
+            <p className="text-[11px] font-medium text-andros-primary">Campos vacíos</p>
+          )}
           <ul className="space-y-1">
             {plan.area && (
               <li>
@@ -121,21 +146,15 @@ export const NodeFillButton: React.FC<{ node: FormSheetEngineeringNode }> = ({ n
                 </label>
               </li>
             )}
-            {plan.suggestions.map((s) => (
-              <li key={s.id}>
-                <label className="min-h-11 md:min-h-8 flex items-start gap-2 text-[12px] text-andros-primary cursor-pointer">
-                  <input type="checkbox" checked={picked.has(s.id)} onChange={() => toggle(s)} className="mt-1 w-4 h-4 shrink-0 accent-[var(--accent-fill)]" />
-                  <span className="min-w-0">
-                    <span className="font-medium">{s.fieldLabel}:</span> <span className="break-words">{s.value.slice(0, 120)}</span>
-                    <span className="block text-[11px] text-andros-muted truncate">
-                      {FACT_LABELS[s.kind]} desde «{s.sourceTitle}»
-                      {s.overwrites && <span className="text-andros-warning"> · sobrescribe «{s.currentValue.slice(0, 30)}»</span>}
-                    </span>
-                  </span>
-                </label>
-              </li>
-            ))}
+            {groups.empty.map(suggestionRow)}
           </ul>
+          {groups.existing.length > 0 && (
+            <>
+              <p className="text-[11px] font-medium text-andros-primary">Campos que ya tienen dato</p>
+              <p className="text-[11px] text-andros-muted">Márcalos solo si quieres sobrescribirlos.</p>
+              <ul className="space-y-1">{groups.existing.map(suggestionRow)}</ul>
+            </>
+          )}
           <div className="flex flex-wrap gap-1.5">
             <button
               type="button"

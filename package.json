@@ -20,6 +20,7 @@
     "verify:selection": "esbuild scripts/verify-selection.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-selection.cjs --log-level=warning && node .next/cache/verify-selection.cjs",
     "verify:activity": "esbuild scripts/verify-activity.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-activity.cjs --log-level=warning && node .next/cache/verify-activity.cjs",
     "verify:forms": "esbuild scripts/verify-forms.ts --bundle --platform=node --format=cjs --external:next --outfile=.next/cache/verify-forms.cjs --log-level=warning && node .next/cache/verify-forms.cjs",
+    "verify:autofill": "esbuild scripts/verify-autofill.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-autofill.cjs --log-level=warning && node .next/cache/verify-autofill.cjs",
     "verify:permissions": "esbuild scripts/verify-permissions.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-permissions.cjs --log-level=warning && node .next/cache/verify-permissions.cjs",
     "verify:cde":"esbuild scripts/verify-cde.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-cde.cjs --log-level=warning && node .next/cache/verify-cde.cjs",
     "desktop:dev":"node electron/dev.cjs",

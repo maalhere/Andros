@@ -35,6 +35,7 @@ import {
   FORM_MAX_PHOTOS_PER_FIELD,
   formatFormNumber,
   isFieldFilled,
+  isSuggestedField,
   templateFromSheet,
 } from "@/lib/forms/formSchema";
 import {
@@ -541,9 +542,16 @@ const FieldRow: React.FC<{ node: FormSheetEngineeringNode; field: FormField; dis
         </label>
         {canReference && <NodeReferenceToggle open={refOpen} label={field.label} onToggle={() => setRefOpen((v) => !v)} />}
         {field.needsReview && (
-          <span className="shrink-0 flex items-center gap-1 text-[10px] text-andros-warning">
-            <TriangleAlert className="w-3 h-3" aria-hidden="true" />
-            Revisar
+          <span
+            className="shrink-0 flex items-center gap-1 text-[10px] text-andros-warning"
+            title={isSuggestedField(field) ? "Valor inferido: confírmalo o cámbialo" : "Dato dudoso: confírmalo o cámbialo"}
+          >
+            {isSuggestedField(field) ? (
+              <Sparkles className="w-3 h-3" aria-hidden="true" />
+            ) : (
+              <TriangleAlert className="w-3 h-3" aria-hidden="true" />
+            )}
+            {isSuggestedField(field) ? "Sugerido" : "Revisar"}
             {!disabled && !fillOnly && (
               <button
                 type="button"
@@ -834,9 +842,9 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
         </div>
       )}
 
-      {!readOnly && !structure && data.fields.length > 0 && (
+      {canFill && !structure && data.fields.length > 0 && (
         <div data-no-drag className="flex flex-wrap gap-1.5">
-          <NodeFillButton node={node} />
+          <NodeFillButton node={node} fillOnly={readOnly} />
           {!isRestrictedCard(node) && data.fields.some((f) => f.type !== "photo" && !isFieldFilled(f)) && (
             <button
               type="button"
@@ -890,7 +898,7 @@ export const FormSheetNodeView: React.FC<{ node: FormSheetEngineeringNode; varia
               type="button"
               onClick={() =>
                 patchFormSheet(node.id, (latest) => ({
-                  fields: latest.fields.map((f) => (f.needsReview ? { ...f, needsReview: undefined } : f)),
+                  fields: latest.fields.map((f) => (f.needsReview ? { ...f, needsReview: undefined, suggested: undefined } : f)),
                 }))
               }
               className="min-h-11 md:min-h-8 px-3 rounded-xl border border-andros-border text-xs font-medium text-andros-primary hover:bg-andros-border/40 flex items-center gap-1.5 active:scale-[0.96] spring-micro"

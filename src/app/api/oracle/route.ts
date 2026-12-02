@@ -56,7 +56,7 @@ TIPOS DE NODO
 - "resource-link-node": enlace externo (YouTube, GitHub, paper científico, LinkedIn/perfil o genérico). Su URL, plataforma, título y resumen llegan en textExcerpt.
 - "code-lab-node": laboratorio de código/cálculo rápido (variables, funciones matemáticas, linspace y plot). Su código, variables resultantes y errores llegan en textExcerpt.
 - "ai-chat-node": conversación con una IA (Gemini, Claude, OpenAI u otra), propia o importada. Su proveedor, resumen y últimos mensajes llegan en textExcerpt.
-- "form-sheet-node": ficha estructurada (historial clínico, receta, medición, registro…). Sus campos llegan en textExcerpt como «Etiqueta / clave = valor unidad»; "[revisar]" marca datos pendientes de confirmar. Las fotos adjuntas no se envían.
+- "form-sheet-node": ficha estructurada (historial clínico, receta, medición, registro…). Sus campos llegan en textExcerpt como «Etiqueta / clave = valor unidad»; "[revisar]" marca datos pendientes de confirmar y "[sugerido]" datos inferidos que nadie ha confirmado (no los des por ciertos). Las fotos adjuntas no se envían.
 - "formula-sheet-node": ficha de fórmula LaTeX reactiva. En textExcerpt llegan su LaTeX, la expresión, cada variable con su valor inyectado y su origen («← Ficha · clave», «Manual» o «Sin dato») y el «Resultado calculado» (ya calculado por Andros con los datos actuales: úsalo tal cual, no lo recalcules ni lo inventes). Si dice «Sin resultado», explica qué dato falta.
 - "budget-sheet-node": presupuesto. En textExcerpt llegan sus columnas, partidas y «Totales automáticos» ya calculados por Andros: úsalos tal cual.
 - "calendar-node": calendario. En textExcerpt llegan solo sus eventos propios; las demás fechas que muestra salen de las otras fichas del contexto.

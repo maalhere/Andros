@@ -10,6 +10,10 @@
 //   · `fieldFactKind`: qué tipo de dato acepta cada campo (por etiqueta y clave).
 //   · `buildFillSuggestions` / `applyFillSuggestions`: propuestas por campo y
 //     aplicación SIN sobrescribir lo que la persona ya llenó (salvo que lo pida).
+//   · `splitFillPlan`: campos vacíos aparte de los que ya tienen dato.
+//   · Un dato deducido (la primera persona de una lista como responsable, un
+//     estado equivalente, el primer párrafo como observación…) es «inferred»:
+//     se aplica marcado «Sugerido».
 //   · `connectedContextSummary`: resumen estructurado para «Llenar con IA».
 //   · `nodeReferenceOptions`: datos copiables de cualquier nodo (nombre,
 //     estado, responsable…) para insertarlos en un campo de texto.
@@ -35,6 +39,8 @@ export const FACT_LABELS: Record<FactKind, string> = {
 export interface NodeFact {
   kind: FactKind;
   value: string;
+  /** El dato no estaba escrito como tal: se dedujo. */
+  inferred?: boolean;
 }
 
 const norm = (s: string) =>
@@ -125,10 +131,10 @@ function personName(line: string): string {
 
 const EMPTY_PEOPLE = /^(sin personas|proyecto personal|ninguna)/i;
 
-function push(facts: NodeFact[], kind: FactKind, value: string | null | undefined): void {
+function push(facts: NodeFact[], kind: FactKind, value: string | null | undefined, inferred = false): void {
   const v = clip(value ?? "", kind === "notes" ? 400 : 160);
   if (!v || facts.some((f) => f.kind === kind)) return;
-  facts.push({ kind, value: v });
+  facts.push({ kind, value: v, ...(inferred ? { inferred } : {}) });
 }
 
 function factsFromLines(facts: NodeFact[], lines: readonly string[]): void {
@@ -153,6 +159,7 @@ export function extractNodeFacts(node: EngineeringNodeData): NodeFact[] {
 
     // Personas bajo «# Personas» / «# Equipo».
     const people: string[] = [];
+    let responsibleHeading = false;
     let heading = "";
     for (const b of d.textBlocks) {
       if (b.type === "heading") {
@@ -161,18 +168,23 @@ export function extractNodeFacts(node: EngineeringNodeData): NodeFact[] {
       }
       if (/^(personas|equipo|integrantes|responsables?)$/.test(heading) && !EMPTY_PEOPLE.test(b.text.replace(/^[-*•]\s*/, ""))) {
         const name = personName(b.text);
-        if (name) people.push(name);
+        if (name) {
+          if (people.length === 0) responsibleHeading = heading.startsWith("responsable");
+          people.push(name);
+        }
       }
     }
     if (people.length > 0) {
-      push(facts, "responsible", people[0]);
+      if (responsibleHeading && people.length === 1) push(facts, "responsible", people[0]);
       push(facts, "team", people.join(", "));
     }
     const lines = [...d.textBlocks.map((b) => b.text), ...d.checklistItems.map((c) => c.text)];
     factsFromLines(facts, lines);
+    // Nadie la escribió como responsable: es la primera de la lista.
+    push(facts, "responsible", people[0], true);
     if (!areaTitle && !coordTitle) {
       const firstText = d.textBlocks.find((b) => b.type === "paragraph" && !/^[^:]{2,40}:/.test(b.text))?.text;
-      push(facts, "notes", firstText ?? node.summary);
+      push(facts, "notes", firstText ?? node.summary, true);
     }
     return facts;
   }
@@ -195,13 +207,13 @@ export function extractNodeFacts(node: EngineeringNodeData): NodeFact[] {
       if (!kind) continue;
       push(facts, kind, kind === "date" ? toIsoDay(f.value) : kind === "area" ? normalizeAreaName(f.value) : f.value);
     }
-    push(facts, "project", data.batchLabel);
+    push(facts, "project", data.batchLabel, true);
     return facts;
   }
 
-  if (node.type === "ai-chat-node") push(facts, "notes", node.aiChatData.summary);
-  else if (node.type === "resource-link-node") push(facts, "notes", node.resourceLinkData.description);
-  else push(facts, "notes", node.summary);
+  if (node.type === "ai-chat-node") push(facts, "notes", node.aiChatData.summary, true);
+  else if (node.type === "resource-link-node") push(facts, "notes", node.resourceLinkData.description, true);
+  else push(facts, "notes", node.summary, true);
   return facts;
 }
 
@@ -221,6 +233,8 @@ export interface FillSuggestion {
   /** El campo ya tiene dato: aplicarla lo sobrescribe (requiere confirmación). */
   overwrites: boolean;
   currentValue: string;
+  /** Dato deducido: se aplica marcado «Sugerido». */
+  inferred: boolean;
 }
 
 export interface FillPlan {
@@ -283,6 +297,7 @@ export function buildFillSuggestions(sheet: FormSheetEngineeringNode, neighbors:
         sourceTitle: node.title,
         overwrites: isFieldFilled(field),
         currentValue: current,
+        inferred: fact.inferred === true || (field.type === "select" && norm(value) !== norm(fact.value)),
       });
       contributing.add(node.id);
     }
@@ -302,6 +317,14 @@ export function buildFillSuggestions(sheet: FormSheetEngineeringNode, neighbors:
   return { suggestions, area, sourceCount: contributing.size };
 }
 
+/** Campos vacíos (se llenan) y campos con dato (solo se cambian si la persona lo marca). */
+export function splitFillPlan(plan: Pick<FillPlan, "suggestions">): { empty: FillSuggestion[]; existing: FillSuggestion[] } {
+  return {
+    empty: plan.suggestions.filter((s) => !s.overwrites),
+    existing: plan.suggestions.filter((s) => s.overwrites),
+  };
+}
+
 /** Primera propuesta de cada campo vacío (lo que hace «Aplicar todo»). */
 export function defaultPicks(plan: FillPlan): FillSuggestion[] {
   const out: FillSuggestion[] = [];
@@ -314,12 +337,14 @@ export function defaultPicks(plan: FillPlan): FillSuggestion[] {
 
 /**
  * Aplica propuestas a los campos. Sin `overwrite`, un campo que ya tiene dato
- * NO se toca (se cuenta en `skipped`). Una sola propuesta por campo.
+ * NO se toca (se cuenta en `skipped`). Una sola propuesta por campo. Con
+ * `literalOnly` (permiso «Solo llenar contenido», que no guarda la marca
+ * «Sugerido») los datos deducidos se saltan.
  */
 export function applyFillSuggestions(
   fields: readonly FormField[],
   picks: readonly FillSuggestion[],
-  options: { overwrite?: boolean } = {}
+  options: { overwrite?: boolean; literalOnly?: boolean } = {}
 ): { fields: FormField[]; applied: number; skipped: number } {
   let applied = 0;
   let skipped = 0;
@@ -328,7 +353,7 @@ export function applyFillSuggestions(
     const pick = picks.find((p) => p.fieldId === field.id);
     if (!pick || used.has(field.id)) return field;
     used.add(field.id);
-    if (isFieldFilled(field) && !options.overwrite) {
+    if ((isFieldFilled(field) && !options.overwrite) || (pick.inferred && options.literalOnly)) {
       skipped += 1;
       return field;
     }
@@ -338,7 +363,9 @@ export function applyFillSuggestions(
       return field;
     }
     applied += 1;
-    return { ...field, value, needsReview: undefined };
+    return pick.inferred
+      ? { ...field, value, needsReview: true, suggested: true }
+      : { ...field, value, needsReview: undefined, suggested: undefined };
   });
   return { fields: next, applied, skipped };
 }

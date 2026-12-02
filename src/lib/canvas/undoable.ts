@@ -12,6 +12,8 @@ import {
 } from "@/store/useWorkspaceStore";
 import { toast } from "@/store/useToastStore";
 import { cardColorOf } from "@/lib/canvas/cardColors";
+import { revertPayload } from "@/lib/canvas/cardRevert";
+import { payloadOf } from "@/lib/canvas/nodePayload";
 import { canDeleteCard, canEditCard, hasRules } from "@/lib/access/cardAccess";
 import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
 import type { CardColorId, EngineeringNodeData } from "@/types/workspace";
@@ -87,6 +89,75 @@ export function recolorWithUndo(ids: readonly string[], color: CardColorId | nul
       },
     },
   });
+}
+
+export interface AppliedCards {
+  /** Fichas que ya existían y cambiaron. */
+  changed: string[];
+  /** Fichas creadas. */
+  created: string[];
+}
+
+/** Parte de un lote que no vive en el lienzo (p. ej. un mensaje programado). */
+export interface ExtraUndo {
+  undo: () => void;
+}
+
+/**
+ * Ejecuta un lote de cambios de contenido y ofrece UN solo «Deshacer» para todo.
+ * Deshacer devuelve únicamente lo que sigue como se dejó: lo que otra persona
+ * cambió después en esas fichas se respeta. `describe` → `null` = sin aviso.
+ */
+export function applyCardsWithUndo(
+  run: () => void,
+  describe: (applied: AppliedCards) => string | null,
+  extra?: ExtraUndo
+): AppliedCards {
+  const before = new Map(ws().nodes.map((n) => [n.id, n]));
+  const cablesBefore = new Set(ws().connections.map((c) => c.id));
+  run();
+  const after = new Map(ws().nodes.map((n) => [n.id, n]));
+  const changed = [...after.keys()].filter((id) => {
+    const old = before.get(id);
+    return old !== undefined && payloadOf(old) !== payloadOf(after.get(id)!);
+  });
+  const created = [...after.keys()].filter((id) => !before.has(id));
+  const newCables = ws().connections.filter((c) => !cablesBefore.has(c.id)).map((c) => c.id);
+  const message = describe({ changed, created });
+  if (message === null) return { changed, created };
+
+  toast({
+    message,
+    tone: "success",
+    durationMs: 10_000,
+    action: {
+      label: "Deshacer",
+      onAction: () => {
+        let kept = 0;
+        for (const id of changed) {
+          const current = ws().nodes.find((n) => n.id === id);
+          if (!current) continue;
+          const result = revertPayload(payloadOf(before.get(id)!), payloadOf(after.get(id)!), payloadOf(current));
+          kept += result.kept;
+          if (Object.keys(result.patch).length > 0) ws().updateNodePayload(id, result.patch);
+        }
+        const untouched = created.filter((id) => {
+          const current = ws().nodes.find((n) => n.id === id);
+          if (!current) return false;
+          const same = JSON.stringify(payloadOf(current)) === JSON.stringify(payloadOf(after.get(id)!));
+          if (!same) kept += 1;
+          return same;
+        });
+        for (const id of newCables) if (ws().connections.some((c) => c.id === id)) ws().removeConnection(id);
+        if (untouched.length > 0) ws().removeNodes(untouched);
+        extra?.undo();
+        if (kept > 0) {
+          toast({ message: "Deshecho, salvo lo que alguien cambió después.", tone: "neutral" });
+        }
+      },
+    },
+  });
+  return { changed, created };
 }
 
 /** Borra todos los trazos de tinta; «Deshacer» usa el propio historial de tinta. */

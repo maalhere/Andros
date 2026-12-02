@@ -12,9 +12,12 @@ import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { isCanvasReadOnly } from "@/store/useCollabStore";
 import { toast } from "@/store/useToastStore";
 import { isApplyingRemoteCollab } from "@/lib/collab/remoteFlag";
-import type { FormField, FormSheetEngineeringNode } from "@/types/workspace";
-import { isRestrictedCard } from "@/lib/access/cardAccess";
+import type { FormSheetEngineeringNode } from "@/types/workspace";
+import { canEditCard, canFillCard, isRestrictedCard } from "@/lib/access/cardAccess";
+import { currentWorkspaceRole } from "@/lib/access/workspaceRole";
+import { applyCardsWithUndo } from "@/lib/canvas/undoable";
 import { patchFormSheet } from "./formActions";
+import { isSuggestedField } from "./formSchema";
 import {
   applyFillSuggestions,
   buildFillSuggestions,
@@ -55,35 +58,42 @@ export function applyNodeFill(
   }
   const sheet = sheetById(nodeId);
   if (!sheet) return 0;
-  const beforeFields: FormField[] = sheet.formSheetData.fields;
-  const beforeArea = sheet.formSheetData.area;
-  let applied = 0;
-  patchFormSheet(nodeId, (latest) => {
-    const result = applyFillSuggestions(latest.fields, picks, { overwrite: options.overwrite });
-    applied = result.applied;
-    const setArea = options.area && !latest.area ? { area: options.area } : {};
-    if (result.applied === 0 && !("area" in setArea)) return null;
-    return { fields: result.fields, ...setArea };
-  });
-  const areaSet = Boolean(options.area && !beforeArea);
-  if (applied === 0 && !areaSet) {
-    toast({ message: "No había datos nuevos que copiar: los campos ya tienen información.", tone: "neutral" });
+  // Permisos de la ficha (espejo de can_edit_card y fill_card_values).
+  const role = currentWorkspaceRole();
+  if (!canFillCard(sheet, role)) {
+    toast({ message: "Tu permiso en esta ficha no permite llenarla.", tone: "error" });
     return 0;
   }
-  const what = [
-    applied > 0 ? `${applied} campo${applied === 1 ? "" : "s"}` : "",
-    areaSet ? `área @${options.area}` : "",
-  ]
-    .filter(Boolean)
-    .join(" y ");
-  toast({
-    tone: "success",
-    message: options.quietSource ? `Ficha completada desde «${options.quietSource.slice(0, 40)}»: ${what}.` : `Llenado desde nodos: ${what}.`,
-    action: {
-      label: "Deshacer",
-      onAction: () => patchFormSheet(nodeId, () => ({ fields: beforeFields, area: beforeArea })),
-    },
-  });
+  const literalOnly = !canEditCard(sheet, role);
+  const area = !literalOnly && options.area && !sheet.formSheetData.area ? options.area : null;
+  let applied = 0;
+  let suggested = 0;
+  applyCardsWithUndo(
+    () =>
+      patchFormSheet(nodeId, (latest) => {
+        const result = applyFillSuggestions(latest.fields, picks, { overwrite: options.overwrite, literalOnly });
+        applied = result.applied;
+        suggested = result.fields.filter((f, i) => f !== latest.fields[i] && isSuggestedField(f)).length;
+        if (result.applied === 0 && !area) return null;
+        return { fields: result.fields, ...(area ? { area } : {}) };
+      }),
+    ({ changed }) => {
+      if (changed.length === 0) return null;
+      const what = [
+        applied > 0 ? `${applied} campo${applied === 1 ? "" : "s"}` : "",
+        area ? `área @${area}` : "",
+        suggested > 0 ? `${suggested} marcado${suggested === 1 ? "" : "s"} «Sugerido»` : "",
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return options.quietSource
+        ? `Ficha completada desde «${options.quietSource.slice(0, 40)}»: ${what}.`
+        : `Llenado desde nodos: ${what}.`;
+    }
+  );
+  if (applied === 0 && !area && !options.quietSource) {
+    toast({ message: "No había datos nuevos que copiar en esta ficha.", tone: "neutral" });
+  }
   return applied;
 }
 

@@ -508,6 +508,12 @@ export interface FormField {
   photos?: FormPhoto[];
   /** Dato incompleto o dudoso tras el auto-llenado: el usuario debe revisarlo. */
   needsReview?: boolean;
+  /**
+   * El valor es inferido (no está literalmente en la información de origen): se
+   * muestra «Sugerido». Solo cuenta junto a `needsReview`, que se quita al
+   * confirmar o al escribir en el campo (también en la RPC fill_card_values).
+   */
+  suggested?: boolean;
 }
 
 export interface FormSheetPayload extends CardAppearance {

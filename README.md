@@ -123,6 +123,7 @@ npm run build          # compilación de producción (incluye verificación de t
 | Comando | Qué comprueba |
 | --- | --- |
 | `npm run verify:activity` | Actividad del espacio y visitas: modelo, límites, retención y SQL §25 |
+| `npm run verify:autofill` | Llenado estricto con IA: existentes y nuevas, «Sugerido», vista previa, permisos por ficha y deshacer |
 | `npm run verify:billing` | Precios, límites Básico/Pro y su aplicación, cuota IA por plan, HMAC del webhook, respuesta 503 sin pasarela y esquema §21 |
 | `npm run verify:brand` | Higiene de marcas de terceros en los textos visibles |
 | `npm run verify:cde` | Menciones, alertas unificadas, fichas Rojo / Verde, arranque en 3 pasos y mensajes programados (SQL §26) |

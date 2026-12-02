@@ -66,7 +66,9 @@ export function patchFormSheet(
 export function updateFormField(nodeId: string, fieldId: string, patch: Partial<FormField>): boolean {
   return patchFormSheet(nodeId, (data) => {
     if (!data.fields.some((f) => f.id === fieldId)) return null;
-    return { fields: data.fields.map((f) => (f.id === fieldId ? { ...f, ...patch } : f)) };
+    // Confirmar o escribir un campo quita también la marca «Sugerido».
+    const clear = "needsReview" in patch && !patch.needsReview ? { suggested: undefined } : {};
+    return { fields: data.fields.map((f) => (f.id === fieldId ? { ...f, ...patch, ...clear } : f)) };
   });
 }
 
@@ -201,7 +203,7 @@ export async function addPhotosToSheet(nodeId: string, target: PhotoTarget, file
     if (target === "attachments") return { attachments: [...latest.attachments, ...photos] };
     return {
       fields: latest.fields.map((f) =>
-        f.id === target.fieldId ? { ...f, photos: [...(f.photos ?? []), ...photos], needsReview: undefined } : f
+        f.id === target.fieldId ? { ...f, photos: [...(f.photos ?? []), ...photos], needsReview: undefined, suggested: undefined } : f
       ),
     };
   });

@@ -38,7 +38,7 @@ import { buildOracleCanvasContext } from "@/lib/oracle/buildCanvasContext";
 import { boardFieldHints } from "@/lib/math/formulaClient";
 import { snapshotFromCanvas } from "@/lib/arena/portfolio";
 import { planForSheet } from "@/lib/forms/nodeFillActions";
-import { runAutofill } from "@/lib/forms/autofillClient";
+import { requestAutofill } from "@/lib/forms/autofillClient";
 import { updateFormField } from "@/lib/forms/formActions";
 import { shiftFormulaRow } from "@/lib/canvas/sheet";
 import { applyRemoteNodeDelete, applyRemoteNodeUpsert, startCanvasSync } from "@/lib/collab/canvasSync";
@@ -349,7 +349,7 @@ check("lo pegado nace sin permisos heredados", (() => {
   const clip = createClipboard("copy", ["ver"], [note("ver", "x", rules("space", "view"))], [], WS);
   return clip !== null && planPaste({ clipboard: clip, nodes: [], connections: [], workspaceId: WS, newId: (p) => `${p}-1` }).nodes[0].access === undefined;
 })());
-check("«Llenar con IA» rechaza una ficha restringida", await_(runAutofill("texto", [{ kind: "canvas", node: secretForm as never }])));
+check("«Llenar con IA» rechaza una ficha restringida", await_(requestAutofill("texto", { updateExisting: [secretForm as never], createNew: [] })));
 check("calendario: sin fechas de fichas restringidas", (() => {
   const own = calendar("cal");
   const hidden = calendar("cal2", rules("restricted", "role", "edit"));

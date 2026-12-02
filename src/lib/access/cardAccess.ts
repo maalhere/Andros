@@ -138,7 +138,7 @@ export function fillOnlyPatch(
       const incoming = byId.get(field.id);
       if (!incoming || field.type === "photo" || incoming.value === field.value) return field;
       changed = true;
-      return { ...field, value: incoming.value, needsReview: undefined };
+      return { ...field, value: incoming.value, needsReview: undefined, suggested: undefined };
     });
     return changed ? { fields } : null;
   }

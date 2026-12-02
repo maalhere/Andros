@@ -372,7 +372,7 @@ export function sanitizeFormField(raw: unknown): FormField | null {
     id: def.id || newFormId("fld"),
     value: sanitizeValue(def.type, raw.value),
     ...(def.type === "photo" ? { photos: sanitizePhotos(raw.photos, FORM_MAX_PHOTOS_PER_FIELD) } : {}),
-    ...(raw.needsReview === true ? { needsReview: true } : {}),
+    ...(raw.needsReview === true ? { needsReview: true, ...(raw.suggested === true ? { suggested: true } : {}) } : {}),
   };
 }
 
@@ -429,6 +429,11 @@ export function isFieldFilled(field: FormField): boolean {
   return typeof field.value === "string" && field.value.trim() !== "";
 }
 
+/** ¿El valor es inferido y aún nadie lo confirmó? */
+export function isSuggestedField(field: Pick<FormField, "needsReview" | "suggested">): boolean {
+  return field.needsReview === true && field.suggested === true;
+}
+
 /** Número legible: hasta 6 decimales, sin ceros sobrantes. */
 export function formatFormNumber(value: number): string {
   return String(Number(value.toFixed(6)));
@@ -459,7 +464,7 @@ export function formatFieldValue(field: FormField): string {
 export function formFieldLine(field: FormField): string {
   const value = formatFieldValue(field);
   const unit = value && field.unit && field.type === "number" ? ` ${field.unit}` : "";
-  const review = field.needsReview ? " [revisar]" : "";
+  const review = isSuggestedField(field) ? " [sugerido]" : field.needsReview ? " [revisar]" : "";
   return `${field.label} / ${field.fieldKey} = ${value ? `${value}${unit}` : "(vacío)"}${review}`;
 }
 
