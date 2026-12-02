@@ -3,6 +3,8 @@
 //   · src/lib/printer/flashforgeNet.ts  → electron/generated/flashforge.cjs
 //   · src/lib/printers/moonrakerNet.ts  → electron/generated/klipper.cjs
 //     (+ parseKlipperTarget: validación RFC 1918 / puertos Moonraker)
+//   · registro + slicerProfiles + gcodeMeta → electron/generated/slicer.cjs
+//     (perfiles oficiales de las 21 impresoras para electron/slicerEngine.cjs)
 const path = require("node:path");
 const esbuild = require("esbuild");
 
@@ -37,4 +39,20 @@ esbuild.buildSync({
   outfile: path.join(__dirname, "generated/klipper.cjs"),
 });
 
-console.log("✓ Núcleos de impresora compilados → electron/generated/flashforge.cjs + klipper.cjs");
+esbuild.buildSync({
+  ...shared,
+  stdin: {
+    contents: [
+      'export { getPrinter, printerName, MATERIAL_LABEL } from "./src/lib/printers/registry";',
+      'export * from "./src/lib/printers/slicerProfiles";',
+      'export { parseGcodeMetadata } from "./src/lib/printers/gcodeMeta";',
+      'export { gcodeTextSample } from "./src/lib/printers/gcodeCheck";',
+    ].join("\n"),
+    resolveDir: root,
+    sourcefile: "slicer-entry.ts",
+    loader: "ts",
+  },
+  outfile: path.join(__dirname, "generated/slicer.cjs"),
+});
+
+console.log("✓ Núcleos de impresora compilados → electron/generated/flashforge.cjs + klipper.cjs + slicer.cjs");

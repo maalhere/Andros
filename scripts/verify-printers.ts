@@ -24,9 +24,15 @@
 //      privadas/locales (v4 y v6), DNS de localhost, sesión y límite de tasa.
 //  10. (Bloque 4) Creality K2 SE de punta a punta: Wi-Fi directo por el puente de
 //      Windows o la ruta local, laminador en 1 clic y descarga solo con permiso.
+//  11. Motor de laminado de Andros Desktop: perfiles oficiales de las 21 impresoras,
+//      metadatos del G-code, rutas inseguras bloqueadas, CLI sin shell (ejecutable
+//      simulado) y envío a la K2 SE por 7125 / 4408.
 // ============================================================================
 
 import fs from "node:fs";
+import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import {
   K2_SE_ID,
@@ -42,7 +48,19 @@ import {
 } from "@/lib/printers/registry";
 import { isRfc1918IPv4, parseKlipperTarget } from "@/lib/printers/network";
 import { readKlipperStatus, safeGcodeFileName, uploadAndPrintKlipper } from "@/lib/printers/moonrakerNet";
-import { inspectGcode, matchPrinterModel } from "@/lib/printers/gcodeCheck";
+import { gcodeTextSample, inspectGcode, matchPrinterModel } from "@/lib/printers/gcodeCheck";
+import { parseGcodeMetadata, parseSlicerDuration } from "@/lib/printers/gcodeMeta";
+import {
+  PRINTER_SLICING,
+  buildPlateFor,
+  enginesForPrinter,
+  officialGcodeModels,
+  orcaPrinterArgs,
+  orcaProcessOverrides,
+  prusaPrintOverrides,
+  resolveSlicing,
+} from "@/lib/printers/slicerProfiles";
+import { SLICE_STAGES, type SliceEngineId, type SliceProgress, type SliceResult } from "@/lib/printer/slicerShared";
 import { TELEMETRY_EVENTS, isTelemetryConfigured, sanitizeProps, track } from "@/lib/analytics/telemetry";
 import { FLASHFORGE_DEFAULT_PORT, isPrivateIPv4, parseFlashforgeTarget } from "@/lib/printer/flashforgeShared";
 import {
@@ -57,6 +75,21 @@ import { BlockedTargetError, safeFetch } from "@/lib/net/safeFetch";
 import { createRateLimiter } from "@/lib/net/rateLimit";
 import { getAdapter } from "@/lib/printers/adapters";
 import { useDownloadPermissionStore } from "@/lib/downloadWithPermission";
+
+type FakeExec = (exe: string, args: string[], options: Record<string, unknown>, done: (error: unknown) => void) => unknown;
+interface EngineModule {
+  resolveInside(base: string, ...parts: string[]): string;
+  isPathInside(child: string, parent: string): boolean;
+  parseRequest(raw: unknown): unknown;
+  assertBinaryStl(data: unknown): void;
+  findEngineExe(id: string, options?: object): string | null;
+  detectEngines(options?: object): { id: string; name: string; installed: boolean }[];
+  flattenOrcaPreset(dir: string, vendor: string, type: string, name: string): Record<string, unknown>;
+  parseProgressLine(line: string): { stage: string; percent: number } | null;
+  slice(job: { request: unknown; data: unknown; onProgress?: (p: SliceProgress) => void; signal?: AbortSignal; options: object }): Promise<SliceResult>;
+  installEngine(id: unknown, deps: { openDownloadPage: (url: string) => unknown; options: object }): Promise<{ ok: boolean; openedDownloadPage?: boolean; error?: string }>;
+  wingetArgs(id: string): string[];
+}
 
 let passed = 0;
 let failed = 0;
@@ -598,6 +631,340 @@ async function main(): Promise<void> {
       (fileNode.match(/data-view-action/g) ?? []).length === 2
   );
   check("todas las descargas del diálogo de impresión piden permiso", !/\.download\s*=|download=\{/.test(read("src/components/nodes/Print3DModal.tsx")));
+
+  // --------------------------------------------------------------------------
+  console.log("\n11) Motor de laminado en segundo plano (Andros Desktop)");
+  const engine = createRequire(path.join(ROOT, "package.json"))(path.join(ROOT, "electron", "slicerEngine.cjs")) as EngineModule;
+
+  // --- Perfiles oficiales
+  check("las 21 impresoras del registro tienen perfiles, y no sobra ninguna", PRINTERS.length === 21 && Object.keys(PRINTER_SLICING).sort().join() === [...ids].sort().join());
+  const ENGINE_IDS: SliceEngineId[] = ["orcaslicer", "prusaslicer"];
+  const mapProblems: string[] = [];
+  let combos = 0;
+  for (const p of PRINTERS) {
+    for (const id of ENGINE_IDS) {
+      const mapping = PRINTER_SLICING[p.id][id];
+      if (!mapping) continue;
+      for (const m of MATERIALS)
+        for (const pr of PROFILES) {
+          const r = resolveSlicing(p.id, id, pr.id, m.id);
+          if (!r) {
+            if (!(p.id === "bambu-a1-mini" && m.id === "abs")) mapProblems.push(`${p.id} ${id} ${m.id}`);
+            continue;
+          }
+          combos += 1;
+          if (![r.vendor, r.machine, r.model, r.process, r.filament].every((s) => s.trim().length > 2)) mapProblems.push(`${p.id} vacío`);
+          if (id === "orcaslicer" && !new RegExp(m.id, "i").test(r.filament)) mapProblems.push(`${p.id} ${r.filament} no es ${m.id}`);
+          const layer = Number(/^([\d.]+)mm/.exec(r.process)?.[1]);
+          if (!(layer > 0 && layer <= p.nozzleMm * 0.8)) mapProblems.push(`${p.id} capa ${r.process}`);
+        }
+    }
+  }
+  check(`Rápido / Estándar / Fuerte × PLA / PETG / ABS en ${combos} combinaciones (solo falta ABS en la A1 Mini: no es oficial)`, mapProblems.length === 0 && combos === 231, [combos, mapProblems.slice(0, 5)]);
+  const k2Slice = resolveSlicing(K2_SE_ID, "orcaslicer", "standard", "pla");
+  check(
+    "K2 SE: máquina, proceso y filamento oficiales",
+    k2Slice?.machine === "Creality K2 SE 0.4 nozzle" && k2Slice.process === "0.20mm Standard @Creality K2 SE 0.4 nozzle" && k2Slice.filament === "Generic PLA @K2 SE-all",
+    k2Slice
+  );
+  const machines = PRINTERS.map((p) => PRINTER_SLICING[p.id].orcaslicer.machine);
+  check("cada impresora usa una máquina distinta", new Set(machines).size === machines.length);
+  check("Adventurer 3 intacta: sigue con su .gx propio, fuera del motor", PRINTER_SLICING["flashforge-adventurer-3"].native === "flashforge-gx" && enginesForPrinter("flashforge-adventurer-3").length === 0);
+  check("las otras 20 tienen OrcaSlicer; Prusa y QIDI también PrusaSlicer", PRINTERS.every((p) => p.id === "flashforge-adventurer-3" || enginesForPrinter(p.id).includes("orcaslicer")) && PRINTERS.filter((p) => enginesForPrinter(p.id).includes("prusaslicer")).length === 5);
+  check("el G-code oficial de cada impresora se reconoce como suyo", PRINTERS.every((p) => officialGcodeModels(p.id).every((m) => p.ecosystem === "flashforge-tcp" || inspectGcode(`; printer_model = ${m}`, p).verdict === "match")));
+  check("el G-code oficial de una impresora no sirve para otra", PRINTERS.every((p) => PRINTERS.every((q) => p.id === q.id || !officialGcodeModels(q.id).some((m) => officialGcodeModels(p.id).includes(m)))));
+  // Comprobado con OrcaSlicer 2.5.3 real: sin placa, la CLI usa «Cool Plate» y calienta mal la cama.
+  const textured = PRINTERS.filter((p) => buildPlateFor(p.id) === "Textured PEI Plate").map((p) => p.id);
+  check("placa oficial: K2 SE y Bambu texturizada; Prusa y QIDI lisa", textured.length === 11 && [K2_SE_ID, "bambu-a1-mini", "bambu-x1c", "elegoo-centauri-carbon"].every((id) => textured.includes(id)) && ["prusa-mk4s", "qidi-q1-pro", "anycubic-kobra-3"].every((id) => !textured.includes(id)), textured);
+  check("la placa siempre se pasa a la CLI y nunca es «Cool Plate»", PRINTERS.every((p) => orcaPrinterArgs(p.id)[0] === "--curr-bed-type" && /^(Textured PEI|High Temp) Plate$/.test(orcaPrinterArgs(p.id)[1])));
+  check("Kobra 3: zona útil dentro del marco de 2 mm de su perfil", orcaPrinterArgs("anycubic-kobra-3").join(" ").includes("2x2,253x2,253x253,2x253") && PRINTERS.filter((p) => orcaPrinterArgs(p.id).length > 2).length === 1);
+  const strong = k2.profiles.pla.strong;
+  const on = orcaProcessOverrides(strong, { support: true, brim: true });
+  const off = orcaProcessOverrides(strong, { support: false, brim: false });
+  check("soportes y borde: true / false (OrcaSlicer)", on.enable_support === "1" && on.support_type === "tree(auto)" && on.brim_type === "outer_only" && off.enable_support === "0" && off.brim_type === "no_brim" && on.wall_loops === "5");
+  const pOn = prusaPrintOverrides(strong, { support: true, brim: true });
+  const pOff = prusaPrintOverrides(strong, { support: false, brim: false });
+  check("soportes y borde: true / false (PrusaSlicer, G-code de texto)", pOn.support_material === "1" && pOn.brim_type === "outer_only" && pOff.support_material === "0" && pOff.brim_type === "no_brim" && pOn.binary_gcode === "0");
+
+  // --- Metadatos
+  const orcaMeta = parseGcodeMetadata(
+    "; HEADER_BLOCK_START\n; total layer number: 125\n; HEADER_BLOCK_END\nG1 X1 E.1\n; filament used [mm] = 4120.50\n; filament used [g] = 12.29\n; total filament used [g] = 12.29\n; estimated printing time (normal mode) = 1h 2m 3s\n; layer_height = 0.2\n; printer_model = Creality K2 SE\n"
+  );
+  check(
+    "OrcaSlicer: tiempo, gramos, metros, capas, altura y modelo",
+    orcaMeta.printTimeSec === 3723 && orcaMeta.filamentGrams === 12.29 && orcaMeta.filamentMeters === 4.12 && orcaMeta.layers === 125 && orcaMeta.layerHeightMm === 0.2 && orcaMeta.printerModel === "Creality K2 SE",
+    orcaMeta
+  );
+  const bblMeta = parseGcodeMetadata("; model printing time: 10m 5s; total estimated time: 17m 6s\n; total filament weight [g] : 3.10,1.05\n");
+  check("Bambu: tiempo total (no solo el del modelo) y suma por filamento", bblMeta.printTimeSec === 1026 && bblMeta.filamentGrams === 4.15, bblMeta);
+  const crlfMeta = parseGcodeMetadata("; estimated printing time (normal mode) = 1d 3h 0m 5s\r\n; total filament used [g] = 410.5\r\n");
+  check("impresión de más de un día y finales de línea de Windows", crlfMeta.printTimeSec === 97205 && crlfMeta.filamentGrams === 410.5, crlfMeta);
+  check("sin datos → null (nunca se inventa una estimación)", Object.values(parseGcodeMetadata("G28\nG1 X1 E1\n")).every((v) => v === null));
+  check("valores corruptos → null", parseSlicerDuration("pronto") === null && parseGcodeMetadata("; filament used [g] = abc\n; layer_height = -\n").filamentGrams === null);
+
+  // --- Rutas inseguras
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "andros-verify-"));
+  try {
+    const base = path.join(sandbox, "base");
+    const outside = path.join(sandbox, "fuera");
+    fs.mkdirSync(base);
+    fs.mkdirSync(outside);
+    const blocked = (parts: string[]) => {
+      try {
+        engine.resolveInside(base, ...parts);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    const badPaths = [["..", "fuera"], ["a", "..", "..", "fuera"], ["..\\fuera"], ["C:\\Windows\\System32\\cmd.exe"], ["/etc/passwd"], ["\\\\servidor\\c$"], ["a\0b"], ["x.gcode:oculto"], ["a;b"], ["a|b"], [""], ["."], [".."]];
+    const leakedPaths = badPaths.filter((parts) => !blocked(parts));
+    check(`bloquea ${badPaths.length} rutas inseguras (.., absolutas, UNC, NUL, flujos ADS, separadores)`, leakedPaths.length === 0, leakedPaths);
+    check("acepta rutas normales dentro de la carpeta", !blocked(["out", "plate_1.gcode"]) && engine.isPathInside(path.join(base, "x"), base) && !engine.isPathInside(base, base) && !engine.isPathInside(`${base}-otra`, base));
+    fs.symlinkSync(outside, path.join(base, "enlace"), "junction");
+    check("un enlace (junction) que sale de la carpeta se bloquea", blocked(["enlace"]));
+
+    // --- Petición
+    const good = { jobId: "trabajo-0001", printerId: K2_SE_ID, profile: "standard", material: "pla", support: true, brim: false };
+    const refused = (over: Record<string, unknown>) => {
+      try {
+        engine.parseRequest({ ...good, ...over });
+        return false;
+      } catch {
+        return true;
+      }
+    };
+    check("petición válida aceptada", !refused({}));
+    const badRequests: Record<string, unknown>[] = [
+      { printerId: "../../etc" }, { printerId: "__proto__" }, { printerId: "constructor" }, { printerId: 7 }, { printerId: "flashforge-adventurer-3" },
+      { profile: "toString" }, { profile: "--load x" }, { material: "nylon" }, { support: "true" }, { brim: 1 }, { jobId: "../x" }, { jobId: "" },
+    ];
+    check(`${badRequests.length} peticiones manipuladas rechazadas`, badRequests.every(refused), badRequests.filter((r) => !refused(r)));
+    const stl = new Uint8Array(84 + 50 * 2);
+    new DataView(stl.buffer).setUint32(80, 2, true);
+    const stlOk = (data: unknown) => {
+      try {
+        engine.assertBinaryStl(data);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const zip = new Uint8Array(400);
+    zip.set([0x50, 0x4b, 3, 4]);
+    check("solo STL binario exacto: ni .3mf (puede traer post_process), ni truncado, ni texto", stlOk(stl) && !stlOk(zip) && !stlOk(stl.slice(0, 150)) && !stlOk("solid x") && !stlOk(null));
+
+    // --- Laminador simulado en una instalación de prueba
+    const programs = path.join(sandbox, "Programas");
+    const orcaHome = path.join(programs, "OrcaSlicer");
+    const profiles = path.join(orcaHome, "resources", "profiles");
+    const put = (file: string, body: unknown) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, typeof body === "string" ? body : JSON.stringify(body));
+    };
+    const env = { ProgramFiles: programs };
+    check("sin instalar: no se detecta nada y no se expone ninguna ruta", engine.detectEngines({ env }).every((e) => !e.installed && Object.keys(e).sort().join() === "id,installed,name"));
+    check("motor desconocido → null", engine.findEngineExe("../cmd", { env }) === null && engine.findEngineExe("__proto__", { env }) === null);
+    const bundled = path.join(sandbox, "recursos");
+    put(path.join(bundled, "slicer", "OrcaSlicer", "orca-slicer.exe"), "x");
+    check("se detecta en resources/slicer de Andros Desktop", engine.findEngineExe("orcaslicer", { env: {}, resourcesDirs: [bundled] })?.startsWith(bundled) === true);
+    put(path.join(orcaHome, "orca-slicer.exe"), "x");
+    check("se detecta en Archivos de programa", engine.detectEngines({ env }).find((e) => e.id === "orcaslicer")?.installed === true);
+
+    const K2M = "Creality K2 SE 0.4 nozzle";
+    const K2P = "0.20mm Standard @Creality K2 SE 0.4 nozzle";
+    const K2F = "Generic PLA @K2 SE-all";
+    put(path.join(profiles, "Creality.json"), {
+      machine_list: [{ name: "base_m", sub_path: "machine/base_m.json" }, { name: "plantilla", sub_path: "machine/plantilla.json" }, { name: K2M, sub_path: "machine/k2.json" }],
+      process_list: [{ name: "base_p", sub_path: "process/base_p.json" }, { name: K2P, sub_path: "process/k2.json" }],
+      filament_list: [{ name: K2F, sub_path: "filament/k2.json" }, { name: "fuga", sub_path: "../../../../fuera/x.json" }, { name: "bucle", sub_path: "filament/bucle.json" }],
+    });
+    put(path.join(profiles, "OrcaFilamentLibrary.json"), { filament_list: [{ name: "lib_pla", sub_path: "filament/lib.json" }] });
+    put(path.join(profiles, "OrcaFilamentLibrary", "filament", "lib.json"), { name: "lib_pla", filament_type: ["PLA"], nozzle_temperature: ["200"] });
+    put(path.join(profiles, "Creality", "machine", "base_m.json"), { name: "base_m", gcode_flavor: "klipper", machine_start_gcode: "BASE", printable_height: "1" });
+    put(path.join(profiles, "Creality", "machine", "plantilla.json"), { name: "plantilla", machine_start_gcode: "PLANTILLA" });
+    put(path.join(profiles, "Creality", "machine", "k2.json"), { name: K2M, inherits: "base_m", include: ["plantilla"], instantiation: "true", printer_model: "Creality K2 SE", printable_height: "245" });
+    put(path.join(profiles, "Creality", "process", "base_p.json"), { name: "base_p", layer_height: "0.3", wall_loops: "2", post_process: ["malware.exe"] });
+    put(path.join(profiles, "Creality", "process", "k2.json"), { name: K2P, inherits: "base_p", layer_height: "0.2", compatible_printers: [K2M] });
+    put(path.join(profiles, "Creality", "filament", "k2.json"), { name: K2F, inherits: "lib_pla", nozzle_temperature: ["220"] });
+    put(path.join(profiles, "Creality", "filament", "bucle.json"), { name: "bucle", inherits: "bucle" });
+    const flat = engine.flattenOrcaPreset(profiles, "Creality", "machine", K2M);
+    check("herencia: padre → plantilla → claves propias, sin restos", flat.gcode_flavor === "klipper" && flat.machine_start_gcode === "PLANTILLA" && flat.printable_height === "245" && !("inherits" in flat) && !("include" in flat), flat);
+    check("filamento que hereda de la biblioteca común", engine.flattenOrcaPreset(profiles, "Creality", "filament", K2F).filament_type?.toString() === "PLA");
+    const throws = (fn: () => unknown) => {
+      try {
+        fn();
+        return null;
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e);
+      }
+    };
+    put(path.join(outside, "x.json"), { name: "fuga", secreto: true });
+    check("un sub_path que sale de la carpeta del fabricante se bloquea", throws(() => engine.flattenOrcaPreset(profiles, "Creality", "filament", "fuga")) === "Ruta no permitida.");
+    check("herencia circular se corta", Boolean(throws(() => engine.flattenOrcaPreset(profiles, "Creality", "filament", "bucle"))?.includes("circular")));
+    check("perfil ausente → pide actualizar el laminador", Boolean(throws(() => engine.flattenOrcaPreset(profiles, "Creality", "machine", "no-existe"))?.includes("Actualízalo")));
+
+    interface Run {
+      exe: string;
+      args: string[];
+      options: Record<string, unknown>;
+      presets: Record<string, Record<string, unknown>>;
+      ini: string;
+    }
+    const runs: Run[] = [];
+    const PLATE = "; curr_bed_type = Textured PEI Plate\n; textured_plate_temp_initial_layer = 60\n";
+    let gcodeBody = "; printer_model = Creality K2 SE\n; curr_bed_type = Textured PEI Plate\n; textured_plate_temp_initial_layer = 60\nG1 X10 Y10 E.5\n; estimated printing time (normal mode) = 42m 0s\n; total filament used [g] = 8.4\n";
+    let exitError: unknown = null;
+    let lines = ["[info] default_status: percent=15, warning_step=-1, message=Slicing mesh, message_type=0", "[info] percent=85, warning_step=-1, message=Generating G-code, message_type=0"];
+    const fakeExec: FakeExec = (exe, args, options, done) => {
+      const child = { stdout: new EventEmitter(), stderr: new EventEmitter() };
+      setImmediate(() => {
+        const orca = args.includes("--outputdir");
+        const json = (f: string) => JSON.parse(fs.readFileSync(f, "utf8")) as Record<string, unknown>;
+        const [m, p] = orca ? args[args.indexOf("--load-settings") + 1].split(";") : [];
+        runs.push({
+          exe, args, options,
+          presets: orca ? { machine: json(m), process: json(p), filament: json(args[args.indexOf("--load-filaments") + 1]) } : {},
+          ini: orca ? "" : fs.readFileSync(args[args.indexOf("--load") + 1], "utf8"),
+        });
+        // OrcaSlicer en Windows escribe el avance en el registro, no en la salida.
+        if (orca) fs.writeFileSync(args[args.indexOf("--logfile") + 1], `${lines.join("\r\n")}\r\n`);
+        child.stderr.emit("data", `${lines.join("\r\n")}\r\n`.replace(/percent=/g, "x="));
+        if (gcodeBody) fs.writeFileSync(orca ? path.join(args[args.indexOf("--outputdir") + 1], "plate_1.gcode") : args[args.indexOf("--output") + 1], gcodeBody);
+        done(exitError);
+      });
+      return child;
+    };
+    const tempRoot = path.join(sandbox, "tmp");
+    const options = { env, tempRoot, execFileImpl: fakeExec };
+    const progress: SliceProgress[] = [];
+    const done = await engine.slice({ request: good, data: stl, onProgress: (p) => progress.push(p), options });
+    const run = runs[0];
+    check("K2 SE: lamina y devuelve G-code, 42 min y 8.4 g", done.ok && done.engine === "orcaslicer" && done.metadata?.printTimeSec === 2520 && done.metadata.filamentGrams === 8.4 && done.metadata.printerModel === "Creality K2 SE", done.error);
+    check("execFile sin shell, sin ventana y con tiempo límite", run.options.shell === false && run.options.windowsHide === true && Number(run.options.timeout) > 0 && run.exe === path.join(orcaHome, "orca-slicer.exe"));
+    check("CLI: --slice 0, --outputdir, carpeta de datos aislada y todas las rutas dentro del trabajo", ["--slice", "--outputdir", "--datadir"].every((a) => run.args.includes(a)) && run.args[run.args.indexOf("--slice") + 1] === "0" && run.args.filter((a) => path.isAbsolute(a)).flatMap((a) => a.split(";")).every((a) => engine.isPathInside(a, fs.realpathSync(tempRoot))), run.args);
+    check("CLI: placa de la K2 SE y avance leído del registro del trabajo", run.args[run.args.indexOf("--curr-bed-type") + 1] === "Textured PEI Plate" && progress.some((p) => p.percent === 15) && progress.some((p) => p.percent === 85), progress);
+    check("el laminador no hereda claves del entorno", !Object.keys(run.options.env as object).some((k) => /key|token|secret|supabase|andros/i.test(k)));
+    check("perfil: oficial + soportes + paredes de Andros, sin post_process", run.presets.process.layer_height === "0.2" && run.presets.process.enable_support === "1" && run.presets.process.wall_loops === "3" && String(run.presets.process.post_process) === "" && run.presets.machine.printer_model === "Creality K2 SE");
+    const stageOrder = SLICE_STAGES.map((s) => s.id);
+    const seen = progress.map((p) => stageOrder.indexOf(p.stage));
+    check("progreso: malla → capas → G-code, sin retroceder", [0, 1, 2].every((i) => seen.includes(i)) && seen.every((s, i) => i === 0 || s >= seen[i - 1]) && progress.every((p) => p.jobId === good.jobId), progress);
+    check("las 4 etapas se llaman como pide el flujo", SLICE_STAGES.map((s) => s.label).join(" → ") === "Preparando malla → Calculando soportes y capas → Generando G-code → Enviando a impresora");
+    check("progreso de PrusaSlicer y texto suelto", engine.parseProgressLine("42 => Generating perimeters")?.stage === "layers" && engine.parseProgressLine("88 => Exporting G-code")?.stage === "gcode" && engine.parseProgressLine("hola") === null);
+    check("no queda ningún archivo temporal", fs.readdirSync(tempRoot).length === 0);
+
+    gcodeBody = gcodeBody.replace("Creality K2 SE", "Creality K1 Max");
+    check("G-code de otra máquina → descartado", (await engine.slice({ request: good, data: stl, options })).data === undefined);
+    for (const [why, plate] of [
+      ["cama a 0 °C", "; curr_bed_type = Textured PEI Plate\n; textured_plate_temp_initial_layer = 0\n"],
+      ["otra placa", "; curr_bed_type = Cool Plate\n; textured_plate_temp_initial_layer = 60\n"],
+      ["sin datos de placa", ""],
+    ]) {
+      gcodeBody = `; printer_model = Creality K2 SE\n${plate}G1 X10 Y10 E.5\n`;
+      check(`G-code con ${why} → descartado`, Boolean((await engine.slice({ request: good, data: stl, options })).error?.includes("cama")));
+    }
+    gcodeBody = `; printer_model = Creality K2 SE\n${PLATE}G28\n`;
+    check("G-code sin extrusiones → descartado", !(await engine.slice({ request: good, data: stl, options })).ok);
+    gcodeBody = "";
+    exitError = Object.assign(new Error("x"), { code: 4294967247 });
+    lines = ["C:\\Users\\alguien\\secreto.stl Nothing to be sliced"];
+    const failure = await engine.slice({ request: good, data: stl, options });
+    check("fallo del laminador: mensaje claro y sin rutas del equipo", !failure.ok && Boolean(failure.error?.includes("no cabe")) && !/[A-Z]:\\|alguien/.test(failure.error ?? ""), failure.error);
+    lines = [];
+    for (const [code, text] of [[-50, "zona útil"], [-64, "zona útil"], [-61, "placa"], [-59, "compleja"], [-5, "Actualízalo"]] as const) {
+      exitError = Object.assign(new Error("x"), { code: code >>> 0 });
+      check(`código ${code} de OrcaSlicer (Windows lo da sin signo) → mensaje claro`, Boolean((await engine.slice({ request: good, data: stl, options })).error?.includes(text)));
+    }
+    const controller = new AbortController();
+    controller.abort();
+    check("cancelar no devuelve nada que imprimir", (await engine.slice({ request: good, data: stl, options, signal: controller.signal })).cancelled === true);
+    check("los fallos tampoco dejan temporales", fs.readdirSync(tempRoot).length === 0);
+    const before = runs.length;
+    const rejectedRuns = [
+      await engine.slice({ request: { ...good, printerId: "../x" }, data: stl, options }),
+      await engine.slice({ request: good, data: zip, options }),
+      await engine.slice({ request: { ...good, printerId: "bambu-a1-mini", material: "abs" }, data: stl, options }),
+    ];
+    check("petición o pieza no válida: ni siquiera se ejecuta el laminador", rejectedRuns.every((r) => !r.ok && Boolean(r.error)) && runs.length === before, rejectedRuns);
+    check("sin motor instalado → asistente (notInstalled)", (await engine.slice({ request: good, data: stl, options: { ...options, env: {} } })).notInstalled === true);
+
+    // Instalaciones con perfiles en caché (.opc, OrcaSlicer ≥ 2.5)
+    exitError = null;
+    gcodeBody = `; printer_model = Creality K2 SE\n${PLATE}G1 X10 Y10 E.5\n`;
+    fs.rmSync(path.join(profiles, "Creality.json"));
+    put(path.join(profiles, "Creality.opc"), "cache");
+    put(path.join(profiles, "OrcaFilamentLibrary.opc"), "cache");
+    runs.length = 0;
+    const opc = await engine.slice({ request: good, data: stl, options });
+    const opcRun = runs[0];
+    const userDir = opcRun && path.join(opcRun.args[opcRun.args.indexOf("--datadir") + 1], "user", "default");
+    check(
+      "perfiles en caché (.opc): heredan del oficial por nombre dentro de la carpeta de datos aislada",
+      opc.ok && opcRun.presets.machine.inherits === K2M && opcRun.presets.process.inherits === K2P && opcRun.presets.filament.inherits === K2F &&
+        opcRun.presets.process.enable_support === "1" && opcRun.args[opcRun.args.indexOf("--load-settings") + 1].split(";").every((f) => engine.isPathInside(f, userDir)),
+      opc.error
+    );
+    fs.rmSync(path.join(profiles, "Creality.opc"));
+    check("OrcaSlicer sin perfiles de la marca → pide actualizar", Boolean((await engine.slice({ request: good, data: stl, options })).error?.includes("Actualízalo")));
+
+    // PrusaSlicer (MK4S)
+    const prusaHome = path.join(programs, "Prusa3D", "PrusaSlicer");
+    put(path.join(prusaHome, "prusa-slicer-console.exe"), "x");
+    put(
+      path.join(prusaHome, "resources", "profiles", "PrusaResearch.ini"),
+      "[vendor]\nname = Prusa\n[printer:*base*]\nprinter_model = X\nbed_shape = 0x0\n[printer:HF]\ninherits = *base*\nprinter_model = MK4S\nbinary_gcode = 1\n[printer:Original Prusa MK4S 0.4 nozzle]\ninherits = HF; *base2*\nstart_gcode = M104 S{temperature}\\nG28 ; home\n[printer:*base2*]\nnozzle_diameter = 0.4\n[print:0.20mm SPEED @MK4S 0.4]\nperimeters = 2\npost_process = malware.exe\ncompatible_printers_condition = x\n[filament:Generic PLA @MK4S]\ntemperature = 215\n"
+    );
+    gcodeBody = "; printer_model = MK4S\nG1 X10 Y10 E.5\n";
+    runs.length = 0;
+    const mk4 = await engine.slice({ request: { ...good, printerId: "prusa-mk4s" }, data: stl, options });
+    const ini = runs[0]?.ini ?? "";
+    check("MK4S con PrusaSlicer: --export-gcode, herencia del .ini y G-code de texto", mk4.ok && mk4.engine === "prusaslicer" && runs[0].args.includes("--export-gcode") && /^printer_model = MK4S$/m.test(ini) && /^nozzle_diameter = 0.4$/m.test(ini) && /^start_gcode = M104 S\{temperature\}\\nG28 ; home$/m.test(ini) && /^binary_gcode = 0$/m.test(ini) && /^support_material = 1$/m.test(ini), mk4.error ?? ini);
+    check("el .ini no conserva post_process ni condiciones", !/post_process|compatible_|inherits/.test(ini));
+
+    // --- Instalación
+    const opened: string[] = [];
+    const openDownloadPage = (url: string) => opened.push(url);
+    const noWinget = await engine.installEngine("orcaslicer", { openDownloadPage, options: { env: {}, wingetPath: null } });
+    check("sin winget: abre la página oficial (https) y lo dice", !noWinget.ok && noWinget.openedDownloadPage === true && opened[0] === "https://github.com/OrcaSlicer/OrcaSlicer/releases/latest", opened);
+    const installs: string[][] = [];
+    const installHome = path.join(sandbox, "Instalado");
+    const fakeInstall = (works: boolean): FakeExec => (_exe, args, o, finish) => {
+      installs.push([String(o.shell), ...args]);
+      if (works) put(path.join(installHome, "OrcaSlicer", "orca-slicer.exe"), "x");
+      setImmediate(() => finish(null));
+      return { stdout: new EventEmitter(), stderr: new EventEmitter() };
+    };
+    const installOptions = { env: { ProgramFiles: installHome }, wingetPath: "winget.exe" };
+    const badInstall = await engine.installEngine("orcaslicer", { openDownloadPage, options: { ...installOptions, execFileImpl: fakeInstall(false) } });
+    const okInstall = await engine.installEngine("orcaslicer", { openDownloadPage, options: { ...installOptions, execFileImpl: fakeInstall(true) } });
+    check("winget: id exacto, origen oficial, sin shell; el éxito se comprueba en disco", !badInstall.ok && okInstall.ok && installs[0][0] === "false" && installs[0].includes("SoftFever.OrcaSlicer") && installs[0].includes("--exact"), installs);
+    check("instalar un motor desconocido se rechaza", !(await engine.installEngine("calc.exe", { openDownloadPage, options: {} })).ok && !(await engine.installEngine("constructor", { openDownloadPage, options: {} })).ok);
+  } finally {
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
+
+  // --- De extremo a extremo: G-code del motor → Moonraker de la K2 SE
+  const k2Gcode = new TextEncoder().encode("; printer_model = Creality K2 SE\nG1 X10 Y10 E.5\n; total filament used [g] = 8.4\n");
+  check("el G-code del motor pasa el control de impresora antes de enviarse", inspectGcode(gcodeTextSample(k2Gcode), k2).verdict === "match" && inspectGcode(gcodeTextSample(k2Gcode), k1).verdict === "mismatch");
+  for (const port of [7125, 4408]) {
+    responder = () => json({ result: { item: { path: "ANDROS_pieza.gcode" }, print_started: true } });
+    calls.length = 0;
+    const sent = await uploadAndPrintKlipper({ ip: "192.168.1.45", port }, "ANDROS_pieza.gcode", k2Gcode);
+    check(`K2 SE por ${port}: sube e inicia la impresión`, sent.ok && calls[0].url === `http://192.168.1.45:${port}/server/files/upload` && (calls[0].init?.body as FormData).get("print") === "true");
+  }
+
+  // --- Cableado Electron + diálogo
+  const channels = ["detect", "slice", "cancel", "install", "download-page"].map((c) => `andros:engine:${c}`);
+  check("preload y main: los 5 canales del motor, todos con assertTrusted", channels.every((c) => preload.includes(`"${c}"`) && new RegExp(`ipcMain\\.handle\\("${c}"[^\\n]*\\n\\s*assertTrusted\\(event\\);`).test(main)));
+  const engineSource = read("electron/slicerEngine.cjs");
+  check("el motor solo usa execFile (ni exec, ni spawn, ni shell)", engineSource.includes('const { execFile } = require("node:child_process")') && (engineSource.match(/shell: false/g) ?? []).length === 1 && !/shell: true|\bspawn\(|\bexecSync\(|[^.\w]exec\(/.test(engineSource));
+  const builder = read("electron-builder.yml");
+  check("el instalador de Windows incluye el motor y sus perfiles", builder.includes("electron/slicerEngine.cjs") && builder.includes("electron/generated/slicer.cjs"));
+  const modal = read("src/components/nodes/Print3DModal.tsx");
+  check("diálogo: botones «Laminar e Imprimir Ahora» / «Laminar y Descargar G-code» y «Soportes automáticos»", ["Laminar e Imprimir Ahora", "Laminar y Descargar G-code", 'label="Soportes automáticos"'].every((s) => modal.includes(s)));
+  check("diálogo: el G-code se descarga siempre con permiso", /const downloadSliced = async[\s\S]{0,120}await downloadBytes\(/.test(modal) && /function downloadBytes[\s\S]{0,200}return requestFileDownload\(/.test(modal));
+  check("diálogo: se controla la impresora antes de enviar y cerrar cancela", /inspectGcode\(gcodeTextSample\(job\.bytes\), printer\)[\s\S]{0,900}sendKlipperBytes\(job\.bytes\)/.test(modal) && modal.includes("void engineBridge?.cancel(sliceJobRef.current)"));
+  check("diálogo: al motor va un STL generado aquí, nunca el archivo original", /const stl = buildPreparedStl\(/.test(modal) && !/engineBridge\.slice\([\s\S]{0,200}downloadUrl/.test(modal));
 
   console.log(`\n${passed} correctas, ${failed} fallidas.`);
   if (failed > 0) process.exit(1);

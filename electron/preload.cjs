@@ -7,6 +7,7 @@
 //   · printer.print(ip, port, fileName, bytes) → envía el .gx e imprime
 //   · klipper.status / klipper.print → Moonraker (Creality K2 SE, K1, Elegoo, QIDI)
 //   · slicers.detect() / slicers.open(id, fileName, bytes) → laminador instalado
+//   · engine.detect / slice / cancel / install → laminado en segundo plano
 //   · auth.begin() / auth.openInBrowser(url) / auth.onResult(cb) → login con
 //     Google en el navegador del sistema con vuelta automática a la app
 // Además sincroniza el tema (clase "dark" en <html>) con la barra de título.
@@ -57,6 +58,34 @@ if (appOrigin && window.location.origin === appOrigin) {
       detect: () => ipcRenderer.invoke("andros:slicers:detect"),
       open: (slicerId, fileName, data) =>
         ipcRenderer.invoke("andros:slicers:open", String(slicerId), String(fileName), data),
+    },
+    engine: {
+      detect: () => ipcRenderer.invoke("andros:engine:detect"),
+      // Solo identificadores y los bytes del STL: ni rutas ni argumentos.
+      slice: (request, data, onProgress) => {
+        const jobId = String(request?.jobId ?? "");
+        const listener = (_event, progress) => {
+          if (progress?.jobId === jobId) onProgress?.(progress);
+        };
+        ipcRenderer.on("andros:engine:progress", listener);
+        return ipcRenderer
+          .invoke(
+            "andros:engine:slice",
+            {
+              jobId,
+              printerId: String(request?.printerId ?? ""),
+              profile: String(request?.profile ?? ""),
+              material: String(request?.material ?? ""),
+              support: request?.support === true,
+              brim: request?.brim === true,
+            },
+            data
+          )
+          .finally(() => ipcRenderer.removeListener("andros:engine:progress", listener));
+      },
+      cancel: (jobId) => ipcRenderer.invoke("andros:engine:cancel", String(jobId)),
+      install: (engineId) => ipcRenderer.invoke("andros:engine:install", String(engineId)),
+      openDownloadPage: (engineId) => ipcRenderer.invoke("andros:engine:download-page", String(engineId)),
     },
     auth: {
       begin: () => ipcRenderer.invoke("andros:auth:begin"),

@@ -17,6 +17,14 @@ import {
   type PrinterStatus,
 } from "./flashforgeShared";
 import { PRINTER_BRIDGE_HEADERS } from "@/lib/printer/bridgeGuard";
+import type {
+  SliceEngineId,
+  SliceEngineInfo,
+  SliceEngineInstallResult,
+  SliceProgress,
+  SliceRequest,
+  SliceResult,
+} from "./slicerShared";
 
 export interface AndrosDesktopBridge {
   isDesktop: true;
@@ -39,6 +47,18 @@ export interface AndrosDesktopBridge {
       fileName: string,
       data: Uint8Array
     ) => Promise<{ ok: boolean; error?: string; notInstalled?: boolean }>;
+  };
+  /** Laminado en segundo plano por CLI. Nunca recibe ni devuelve rutas del disco. */
+  engine?: {
+    detect: () => Promise<SliceEngineInfo[]>;
+    slice: (
+      request: SliceRequest,
+      data: Uint8Array<ArrayBuffer>,
+      onProgress: (progress: SliceProgress) => void
+    ) => Promise<SliceResult>;
+    cancel: (jobId: string) => Promise<boolean>;
+    install: (engineId: SliceEngineId) => Promise<SliceEngineInstallResult>;
+    openDownloadPage: (engineId: SliceEngineId) => Promise<boolean>;
   };
   /** Login con Google en el navegador del sistema (app ≥ esta versión). */
   auth?: {

@@ -15,10 +15,12 @@ files:
   - package.json
   - electron/main.cjs
   - electron/preload.cjs
+  - electron/slicerEngine.cjs
   - electron/config.cjs
   - electron/titlebar.html
   - electron/generated/flashforge.cjs
   - electron/generated/klipper.cjs
+  - electron/generated/slicer.cjs
   - electron/icon.ico
   - electron/icon.png
   - "!**/node_modules/**/*"

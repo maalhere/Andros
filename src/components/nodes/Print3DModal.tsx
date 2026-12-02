@@ -44,6 +44,8 @@ import { requestFileDownload } from "@/lib/downloadWithPermission";
 import { useSubmitGuard } from "@/hooks/useSubmitGuard";
 import { formatScale, isIdentityScale, scaleKey, type ModelScale } from "@/lib/3d/modelScale";
 import { AutoSupportsToggle, PreparedStlButton, type SupportStatus } from "@/components/nodes/ModelPrepControls";
+import { EngineInstallCard, EngineSwitch, SlicedSummary, SliceStageList } from "@/components/nodes/SliceEngineControls";
+import type { GcodeMetadata, SliceEngineId, SliceEngineInfo, SliceStageId } from "@/lib/printer/slicerShared";
 import {
   DEFAULT_PRINTER_ID,
   MATERIALS,
@@ -68,6 +70,7 @@ import { parseKlipperTarget } from "@/lib/printers/network";
 import { flashforgeTcpAdapter, getAdapter, klipperMoonrakerAdapter, type HandoffResult } from "@/lib/printers/adapters";
 import { profileSheetText } from "@/lib/printers/adapters/handoff";
 import { gcodeTextSample, inspectGcode, type GcodeCheck } from "@/lib/printers/gcodeCheck";
+import { enginesForPrinter, resolveSlicing } from "@/lib/printers/slicerProfiles";
 import { copyText } from "@/lib/collab/room";
 import { track } from "@/lib/analytics/telemetry";
 
@@ -85,6 +88,8 @@ import { track } from "@/lib/analytics/telemetry";
 //         Moonraker; piezas → 1 clic a Creality Print / OrcaSlicer.
 //       bambu-slicer-handoff → .stl preparado + hoja de parámetros a Bambu Studio.
 //       generic-slicer-download → descarga limpia + guía de 3 pasos.
+//   · Andros Desktop con OrcaSlicer / PrusaSlicer: lamina en segundo plano con
+//     los perfiles oficiales y envía (Klipper) o descarga el G-code en 1 clic.
 //   · Todo este módulo se descarga solo al abrir el diálogo (Modo Experto).
 // ============================================================================
 
@@ -229,6 +234,17 @@ interface PrintJob {
   fileName: string;
   stats: SliceStats | null;
 }
+
+/** G-code generado por el motor de laminado de la app de Windows. */
+interface SlicedGcode {
+  key: string;
+  bytes: Uint8Array<ArrayBuffer>;
+  fileName: string;
+  metadata: GcodeMetadata;
+}
+
+/** Motor universal que ofrece el asistente de instalación (cubre todas las impresoras del motor). */
+const DEFAULT_ENGINE: SliceEngineId = "orcaslicer";
 
 interface Print3DModalProps {
   /** Nombre que el usuario le dio a la pieza (título del nodo). */
@@ -427,6 +443,29 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
   const [copied, setCopied] = useState(false);
   const { pending: handingOff, run: runHandoff } = useSubmitGuard();
 
+  // Motor de laminado en segundo plano (app de Windows). `null` = comprobando.
+  const [engineBridge] = useState(() => getDesktopBridge()?.engine ?? null);
+  const [engines, setEngines] = useState<SliceEngineInfo[] | null>(null);
+  const [brim, setBrim] = useState(false);
+  const [sliceStep, setSliceStep] = useState<{ stage: SliceStageId; percent: number | null } | null>(null);
+  const [sliceWillSend, setSliceWillSend] = useState(false);
+  const [sliced, setSliced] = useState<SlicedGcode | null>(null);
+  const [engineError, setEngineError] = useState<string | null>(null);
+  const sliceJobRef = useRef<string | null>(null);
+  const aliveRef = useRef(true);
+  const { pending: slicingNow, run: runSlice } = useSubmitGuard();
+  const { pending: installingEngine, run: runInstall } = useSubmitGuard();
+  const engineIds = enginesForPrinter(printer.id);
+  const engineCapable = engineBridge !== null && sliceable && engineIds.length > 0;
+  const readyEngine = engineIds.find(
+    (id) =>
+      engines?.some((e) => e.id === id && e.installed) && resolveSlicing(printer.id, id, profileId, material) !== null
+  );
+  const engineInstalled = engineCapable && engineIds.some((id) => engines?.some((e) => e.id === id && e.installed));
+  const engineChecking = engineCapable && engines === null;
+  const engineMissing = engineCapable && engines !== null && !engineInstalled;
+  const officialProfile = readyEngine ? resolveSlicing(printer.id, readyEngine, profileId, material) : null;
+
   const preset = QUALITY_PRESETS[quality];
 
   // --- Medidas y verificación de cama (cualquier impresora) ---------------------
@@ -479,7 +518,8 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
 
   // --- Soportes automáticos (con la escala efectiva) ---------------------------
   const [supportResult, setSupportResult] = useState<SupportResultState | null>(null);
-  const supportKey = supportsEnabled && mesh.phase === "ready" ? `${ex},${ey},${ez}` : null;
+  const supportKey =
+    supportsEnabled && mesh.phase === "ready" && !engineInstalled && !engineChecking ? `${ex},${ey},${ez}` : null;
   const supportView = supportKey && supportResult?.key === supportKey ? supportResult : null;
   const readySupports = supportView?.phase === "ready" ? supportView.soup : null;
 
@@ -551,6 +591,24 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
   }, [onClose]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // App de Windows: ¿está el motor de laminado? Al cerrar el diálogo se cancela el trabajo.
+  const refreshEngines = useCallback(async (): Promise<SliceEngineInfo[]> => {
+    if (!engineBridge) return [];
+    const list = await engineBridge.detect().catch(() => [] as SliceEngineInfo[]);
+    if (aliveRef.current) setEngines(list);
+    return list;
+  }, [engineBridge]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    const timer = window.setTimeout(() => void refreshEngines(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      aliveRef.current = false;
+      if (sliceJobRef.current) void engineBridge?.cancel(sliceJobRef.current);
+    };
+  }, [engineBridge, refreshEngines]);
 
   // --- Wi-Fi de la Adventurer 3 (adaptador flashforge-tcp) ----------------------
   /** Comprueba la impresora en `targetIp`. Devuelve true si respondió. */
@@ -759,6 +817,11 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
     resetResult();
   };
 
+  const toggleBrim = (on: boolean) => {
+    setBrim(on);
+    resetResult();
+  };
+
   // --- Preparar el trabajo de la Adventurer 3 (.gx laminado, o el .gcode tal cual)
   const ensureJob = async (): Promise<PrintJob> => {
     const key = `${quality}|${scaleKey(effectiveScale)}|${supportsEnabled ? "soportes" : "sin"}`;
@@ -914,6 +977,148 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
     }
     await sendKlipperBytes(bytes);
   };
+
+  // --- Motor de laminado (app de Windows): laminar → enviar o descargar ---------------
+  const slicedKey = [printer.id, profileId, material, supportsEnabled, brim, scaleKey(effectiveScale)].join("|");
+  const currentSliced = sliced?.key === slicedKey ? sliced : null;
+  const printerOccupied = isKlipper && phase !== "printing" && Boolean(klipperStatus?.ok && klipperStatus.progress?.printing);
+  const sliceSends = isKlipper && klipperState === "online" && !printerOccupied;
+
+  // Ocupada con otra pieza: se vuelve a mirar para ofrecer «Imprimir» en cuanto termine.
+  useEffect(() => {
+    if (!printerOccupied || !klipperIp) return;
+    const id = window.setInterval(() => void checkKlipper(klipperIp, klipperPort, true), 15_000);
+    return () => window.clearInterval(id);
+  }, [printerOccupied, klipperIp, klipperPort, checkKlipper]);
+
+  /** G-code de la combinación actual (se reutiliza si nada cambió). `null` si se canceló. */
+  const ensureSliced = async (): Promise<SlicedGcode | null> => {
+    if (currentSliced) return currentSliced;
+    if (!engineBridge || mesh.phase !== "ready") throw new Error("La pieza todavía no está lista.");
+    const jobId = crypto.randomUUID();
+    sliceJobRef.current = jobId;
+    setPhase("slicing");
+    setSliceStep({ stage: "mesh", percent: null });
+    try {
+      // Siempre un STL generado aquí (pieza escalada): nunca el archivo original.
+      const { buildPreparedStl } = await import("@/lib/3d/exportStl");
+      const stl = buildPreparedStl({ soup: mesh.soup, scale: effectiveScale });
+      if (sliceJobRef.current !== jobId) return null;
+      const result = await engineBridge.slice(
+        { jobId, printerId: printer.id, profile: profileId, material, support: supportsEnabled, brim },
+        stl,
+        (p) => {
+          if (aliveRef.current && sliceJobRef.current === jobId) setSliceStep({ stage: p.stage, percent: p.percent });
+        }
+      );
+      if (result.cancelled || sliceJobRef.current !== jobId) return null;
+      if (result.notInstalled) void refreshEngines();
+      if (!result.ok || !result.data || !result.metadata) throw new Error(result.error ?? "No se pudo laminar la pieza.");
+      const next: SlicedGcode = {
+        key: slicedKey,
+        bytes: result.data,
+        fileName: `${baseName}.gcode`,
+        metadata: result.metadata,
+      };
+      if (aliveRef.current) setSliced(next);
+      return next;
+    } finally {
+      if (sliceJobRef.current === jobId) sliceJobRef.current = null;
+    }
+  };
+
+  const downloadSliced = async (job: SlicedGcode) => {
+    const ok = await downloadBytes(
+      job.bytes,
+      job.fileName,
+      `G-code para tu ${fullName}: ${PROFILE_LABEL[profileId]} · ${MATERIAL_LABEL[material]}.`
+    );
+    if (ok) void celebrate();
+  };
+
+  /** «Laminar e Imprimir Ahora» / «Laminar y Descargar G-code». */
+  const sliceAndGo = () =>
+    void runSlice(async () => {
+      if (busy || !canAutoPrint || !readyEngine) return;
+      const send = sliceSends;
+      setError(null);
+      setHandoff(null);
+      setSliceWillSend(send);
+      let job: SlicedGcode | null;
+      try {
+        job = await ensureSliced();
+      } catch (e) {
+        if (!aliveRef.current) return;
+        setSliceStep(null);
+        setPhase("error");
+        setError(e instanceof Error ? e.message : "No se pudo laminar la pieza.");
+        return;
+      }
+      // Cerrar el diálogo o cancelar nunca termina en una impresión.
+      if (!aliveRef.current) return;
+      if (!job) {
+        setSliceStep(null);
+        setPhase("idle");
+        return;
+      }
+      if (!send) {
+        setSliceStep(null);
+        setPhase("file-ready");
+        await downloadSliced(job);
+        return;
+      }
+      const check = inspectGcode(gcodeTextSample(job.bytes), printer);
+      if (check.verdict !== "match") {
+        setSliceStep(null);
+        setPhase("error");
+        setError(check.message);
+        return;
+      }
+      setPhase("sending");
+      setSliceStep({ stage: "sending", percent: null });
+      const target = parseKlipperTarget(klipperIp, klipperPort);
+      const status =
+        typeof target === "string" ? null : await klipperMoonrakerAdapter.status!(target).catch(() => null);
+      if (!aliveRef.current) return;
+      if (status?.ok && status.progress?.printing) {
+        setKlipperStatus(status);
+        setSliceStep(null);
+        setPhase("error");
+        setError(`Tu ${fullName} está imprimiendo otra pieza. El G-code ya está listo: envíalo cuando termine o descárgalo.`);
+        return;
+      }
+      await sendKlipperBytes(job.bytes);
+      if (aliveRef.current) setSliceStep(null);
+    });
+
+  const cancelSlice = () => {
+    const jobId = sliceJobRef.current;
+    if (!jobId) return;
+    sliceJobRef.current = null;
+    void engineBridge?.cancel(jobId);
+    setSliceStep(null);
+    setPhase("idle");
+  };
+
+  const installEngine = () =>
+    void runInstall(async () => {
+      if (!engineBridge) return;
+      setEngineError(null);
+      const result = await engineBridge
+        .install(DEFAULT_ENGINE)
+        .catch(() => ({ ok: false, error: "No se pudo instalar el motor en este equipo." }));
+      await refreshEngines();
+      if (aliveRef.current && !result.ok) setEngineError(result.error ?? "No se pudo instalar el motor en este equipo.");
+    });
+
+  const recheckEngine = () =>
+    void runInstall(async () => {
+      setEngineError(null);
+      const list = await refreshEngines();
+      if (aliveRef.current && !list.some((e) => e.installed && engineIds.includes(e.id))) {
+        setEngineError("Todavía no lo encontramos en este equipo. Termina la instalación y vuelve a comprobar.");
+      }
+    });
 
   // --- Entrega al laminador (Klipper sin Wi-Fi, Bambu, genéricas) -------------------
   const startHandoff = () =>
@@ -1485,6 +1690,18 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
                             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" /> {profile.warning}
                           </p>
                         )}
+                        {engineInstalled && officialProfile && (
+                          <p className="text-[11px] leading-relaxed text-andros-muted">
+                            Perfil oficial: {officialProfile.process} · {officialProfile.filament}
+                          </p>
+                        )}
+                        {engineInstalled && !officialProfile && (
+                          <p role="status" className="flex items-start gap-1.5 text-[11px] leading-relaxed text-andros-warning">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" /> No hay perfil oficial de{" "}
+                            {MATERIAL_LABEL[material]} para la {fullName}. Elige otro material o usa el flujo clásico.
+                          </p>
+                        )}
+                        {!engineInstalled && (
                         <details className="group rounded-2xl border border-andros-border bg-andros-canvas">
                           <summary className="cursor-pointer list-none min-h-[44px] px-3 py-2 text-xs font-medium text-andros-muted flex items-center justify-between">
                             Hoja de parámetros para {slicer.name}
@@ -1502,9 +1719,10 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
                             </button>
                           </div>
                         </details>
+                        )}
                       </div>
                     </Row>
-                    {slicerOptions.length > 1 && (
+                    {slicerOptions.length > 1 && !engineInstalled && (
                       <Row label="Laminador">
                         <ChipGroup
                           label="Laminador"
@@ -1590,7 +1808,28 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
                   )}
                 </Row>
 
-                {sliceable && (
+                {engineInstalled && (
+                  <Row label="Ayudas">
+                    <div className="space-y-2">
+                      <EngineSwitch
+                        label="Soportes automáticos"
+                        hint="Andros los coloca donde hagan falta"
+                        enabled={supportsEnabled}
+                        onChange={toggleSupports}
+                        disabled={busy || mesh.phase !== "ready"}
+                      />
+                      <EngineSwitch
+                        label="Borde de adherencia"
+                        hint="Para piezas altas o con poca base"
+                        enabled={brim}
+                        onChange={toggleBrim}
+                        disabled={busy || mesh.phase !== "ready"}
+                      />
+                    </div>
+                  </Row>
+                )}
+
+                {sliceable && !engineInstalled && !engineChecking && (
                   <Row label="Soportes">
                     <div className="space-y-1.5">
                       <AutoSupportsToggle
@@ -1612,8 +1851,17 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
             </div>
 
             {/* ---------------- RESULTADO / SIGUIENTES PASOS ---------------- */}
-            {(phase === "printing" || phase === "error" || phase === "file-ready" || pendingCheck || handoffNote || error) && (
+            {(phase === "printing" || phase === "error" || phase === "file-ready" || pendingCheck || handoffNote || error || sliceStep || currentSliced) && (
               <div className="px-5 pb-5 space-y-3">
+                {sliceStep && (
+                  <SliceStageList
+                    stage={sliceStep.stage}
+                    percent={sliceStep.percent}
+                    willSend={sliceWillSend}
+                    onCancel={phase === "slicing" ? cancelSlice : null}
+                  />
+                )}
+
                 {phase === "printing" && (
                   <div role="status" className={`rounded-2xl border px-4 py-3 space-y-2 text-xs ${successBox}`}>
                     <p className="font-semibold flex items-center gap-1.5 text-sm">
@@ -1741,6 +1989,14 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
                       <Download className="w-3.5 h-3.5" /> ¿No tienes FlashPrint 5? Descárgalo gratis (oficial)
                     </a>
                   </div>
+                )}
+
+                {engineInstalled && currentSliced && !sliceStep && (
+                  <SlicedSummary
+                    fileName={currentSliced.fileName}
+                    metadata={currentSliced.metadata}
+                    onDownload={() => void downloadSliced(currentSliced)}
+                  />
                 )}
 
                 {!isAdv3 && handoffNote && (
@@ -1874,7 +2130,57 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
               </>
             ) : (
               <>
-                {klipperDirect ? (
+                {engineMissing && !klipperDirect && (
+                  <EngineInstallCard
+                    engineName={SLICERS[DEFAULT_ENGINE].name}
+                    installing={installingEngine}
+                    error={engineError}
+                    onInstall={installEngine}
+                    onRecheck={recheckEngine}
+                    onOpenPage={() => void engineBridge?.openDownloadPage(DEFAULT_ENGINE)}
+                  />
+                )}
+                {engineInstalled || engineChecking ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={sliceAndGo}
+                      disabled={busy || slicingNow || phase === "printing" || !canAutoPrint || !readyEngine}
+                      className="w-full min-h-[60px] px-5 rounded-2xl bg-andros-accent-fill text-white text-base font-semibold flex items-center justify-center gap-2.5 hover:opacity-95 active:scale-[0.96] spring-micro disabled:cursor-default disabled:opacity-60"
+                    >
+                      {busy || engineChecking ? (
+                        <LoaderCircle className="w-5 h-5 animate-spin motion-reduce:animate-none" />
+                      ) : phase === "printing" ? (
+                        <CheckCircle2 className="w-5 h-5" />
+                      ) : sliceSends ? (
+                        <Printer className="w-5 h-5" />
+                      ) : (
+                        <Download className="w-5 h-5" />
+                      )}
+                      {engineChecking
+                        ? "Comprobando el motor de laminado…"
+                        : phase === "slicing"
+                          ? "Laminando…"
+                          : phase === "sending"
+                            ? "Enviando a la impresora…"
+                            : phase === "printing"
+                              ? "¡Imprimiendo!"
+                              : sliceSends
+                                ? "Laminar e Imprimir Ahora"
+                                : "Laminar y Descargar G-code"}
+                    </button>
+                    {!engineChecking && (
+                      <button
+                        type="button"
+                        onClick={startHandoff}
+                        disabled={busy || handingOff || mesh.phase === "loading"}
+                        className="w-full min-h-[44px] px-4 rounded-xl text-xs font-semibold text-andros-accent-ink flex items-center justify-center gap-1.5 hover:underline disabled:opacity-60"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" /> {handingOff ? "Preparando el archivo…" : `Flujo clásico: abrir en ${slicer.name}`}
+                      </button>
+                    )}
+                  </>
+                ) : klipperDirect ? (
                   <button
                     type="button"
                     onClick={() => void printKlipperNow()}
@@ -1902,7 +2208,19 @@ export const Print3DModal: React.FC<Print3DModalProps> = ({
                   </button>
                 )}
                 <p className="text-[11px] text-center text-andros-muted">
-                  {klipperDirect
+                  {engineInstalled || engineChecking
+                    ? mesh.phase === "loading"
+                      ? "Analizando la pieza…"
+                      : !canAutoPrint
+                        ? "Activa el ajuste automático de tamaño para poder laminar."
+                        : sliceSends
+                          ? `Comprueba que la cama esté vacía: tu ${printer.model} empezará a calentar e imprimir sola.`
+                          : printerOccupied
+                            ? `Tu ${printer.model} está imprimiendo: el G-code se descarga para enviarlo después.`
+                            : isKlipper
+                              ? `Conecta tu ${printer.model} por IP local para laminar e imprimir en 1 clic.`
+                              : "El G-code se descarga con tu permiso, listo para USB o tarjeta."
+                    : klipperDirect
                     ? `Se envía el .gcode por Wi-Fi a la API de Moonraker: tu ${printer.model} empezará a calentar e imprimir sola.`
                     : isKlipper && isGcode && klipperCapable
                       ? "Conecta la impresora por IP para enviar este .gcode directo, o ábrelo en el laminador."

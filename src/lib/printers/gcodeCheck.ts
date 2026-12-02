@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { PRINTERS, SLICERS, printerName, type PrinterModel } from "./registry";
+import { officialGcodeModels } from "./slicerProfiles";
 
 export type GcodeVerdict = "match" | "unknown" | "mismatch" | "blocked";
 
@@ -74,6 +75,8 @@ export function inspectGcode(sample: string, target: PrinterModel): GcodeCheck {
       message: `El archivo no dice para qué impresora es. Envíalo solo si lo laminaste para tu ${name}.`,
     };
   }
+  // Nombre oficial exacto (p. ej. «Qidi X-Plus 4» es la QIDI Plus4).
+  if (officialGcodeModels(target.id).includes(detected)) return { verdict: "match", detected, message: null };
   const matched = matchPrinterModel(detected);
   if (matched?.id === target.id) return { verdict: "match", detected, message: null };
   return {

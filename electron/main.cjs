@@ -26,6 +26,8 @@
 //   · Laminadores instalados (Creality Print, OrcaSlicer, Bambu Studio,
 //     PrusaSlicer, FlashPrint): se detectan en las carpetas de instalación de
 //     Windows y el archivo exportado se abre directo en el elegido (1 clic).
+//   · Motor de laminado (slicerEngine.cjs): OrcaSlicer / PrusaSlicer por CLI en
+//     segundo plano, con progreso en vivo y sin ventanas.
 // ============================================================================
 
 const {
@@ -48,6 +50,7 @@ const path = require("node:path");
 const config = require("./config.cjs");
 const printer = require("./generated/flashforge.cjs");
 const klipper = require("./generated/klipper.cjs");
+const slicerEngine = require("./slicerEngine.cjs");
 const { spawn } = require("node:child_process");
 
 const IS_DEV = !app.isPackaged || process.env.ANDROS_DESKTOP_DEV === "1";
@@ -780,6 +783,91 @@ function setupSlicerBridge() {
 }
 
 // ---------------------------------------------------------------------------
+// Motor de laminado en segundo plano (OrcaSlicer / PrusaSlicer por CLI)
+//   · La web envía identificadores de lista cerrada + un STL binario; todo se
+//     valida otra vez en slicerEngine.cjs. Un trabajo a la vez por equipo.
+// ---------------------------------------------------------------------------
+
+/** @type {{ jobId: string, controller: AbortController } | null} */
+let sliceJob = null;
+let engineInstall = null;
+
+function engineOptions() {
+  return {
+    resourcesDirs: app.isPackaged ? [process.resourcesPath] : [path.join(__dirname, "..", "resources")],
+    tempRoot: path.join(app.getPath("temp"), "Andros", "laminar"),
+  };
+}
+
+function cancelSliceJob() {
+  sliceJob?.controller.abort();
+}
+
+function setupSliceEngineBridge() {
+  slicerEngine.cleanStaleJobs(engineOptions().tempRoot);
+
+  ipcMain.handle("andros:engine:detect", async (event) => {
+    assertTrusted(event);
+    return slicerEngine.detectEngines(engineOptions());
+  });
+
+  ipcMain.handle("andros:engine:slice", async (event, request, data) => {
+    assertTrusted(event);
+    if (sliceJob) return { ok: false, error: "Ya se está laminando otra pieza. Espera a que termine." };
+    const sender = event.sender;
+    const controller = new AbortController();
+    sliceJob = { jobId: String(request?.jobId ?? ""), controller };
+    // Si la ventana se cierra o navega, el laminado no queda huérfano.
+    const abort = () => controller.abort();
+    sender.once("destroyed", abort);
+    sender.on("did-navigate", abort);
+    try {
+      return await slicerEngine.slice({
+        request,
+        data,
+        signal: controller.signal,
+        options: engineOptions(),
+        onProgress: (progress) => {
+          if (!sender.isDestroyed()) sender.send("andros:engine:progress", progress);
+        },
+      });
+    } finally {
+      sliceJob = null;
+      if (!sender.isDestroyed()) {
+        sender.removeListener("destroyed", abort);
+        sender.removeListener("did-navigate", abort);
+      }
+    }
+  });
+
+  ipcMain.handle("andros:engine:cancel", async (event, jobId) => {
+    assertTrusted(event);
+    if (sliceJob && sliceJob.jobId === String(jobId)) cancelSliceJob();
+    return true;
+  });
+
+  ipcMain.handle("andros:engine:install", async (event, engineId) => {
+    assertTrusted(event);
+    if (!engineInstall) {
+      engineInstall = slicerEngine
+        .installEngine(engineId, { openDownloadPage: (url) => shell.openExternal(url), options: engineOptions() })
+        .catch(() => ({ ok: false, error: "No se pudo instalar el motor en este equipo." }))
+        .finally(() => {
+          engineInstall = null;
+        });
+    }
+    return engineInstall;
+  });
+
+  ipcMain.handle("andros:engine:download-page", async (event, engineId) => {
+    assertTrusted(event);
+    const url = slicerEngine.engineDownloadUrl(engineId);
+    if (url) await shell.openExternal(url);
+    return Boolean(url);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Login con Google en el navegador del sistema (RFC 8252, "loopback")
 //
 //   1. La web pide `andros:auth:begin` → aquí se abre un servidor temporal en
@@ -994,6 +1082,7 @@ if (!app.requestSingleInstanceLock()) {
     setupPrinterBridge();
     setupKlipperBridge();
     setupSlicerBridge();
+    setupSliceEngineBridge();
     setupAuthBridge();
     createWindow();
     app.on("activate", () => {
@@ -1002,6 +1091,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("before-quit", stopAuthFlow);
+  app.on("before-quit", cancelSliceJob);
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
