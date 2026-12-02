@@ -30,7 +30,9 @@ import { isInAppBrowser } from "@/lib/auth/inAppBrowser";
 import { DEMO_SHARE_PATH } from "@/lib/site";
 import { CATALOG_CATEGORIES, TEMPLATE_CATALOG, findCatalogTemplate } from "@/lib/forms/templateCatalog";
 import { LandingFooter } from "./LandingFooter";
+import { GetAppButton } from "./GetAppButton";
 import { PlanningTable } from "./PlanningTable";
+import { ShareSiteButton } from "./ShareSiteButton";
 
 // ============================================================================
 // ANDROS — PORTADA PÚBLICA (Sprint 22 → rediseño «mesa de estudio», Sprint 23)
@@ -564,6 +566,11 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                   <button type="button" onClick={() => scrollToSection("planes")} disabled={igniting} className={SECONDARY_BUTTON}>
                     Ver planes
                   </button>
+                </div>
+
+                <div className="flex flex-wrap items-start gap-x-5">
+                  <GetAppButton disabled={igniting} />
+                  <ShareSiteButton isMobile={isMobile} disabled={igniting} />
                 </div>
 
                 {/* (feat/guest-demo) Vista Invitado de un espacio de ejemplo, sin cuenta. Solo si está configurado. */}

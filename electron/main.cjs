@@ -53,7 +53,10 @@ const { spawn } = require("node:child_process");
 const IS_DEV = !app.isPackaged || process.env.ANDROS_DESKTOP_DEV === "1";
 const APP_URL = process.env.ANDROS_URL || (app.isPackaged ? config.productionUrl : config.devUrl);
 const APP_ORIGIN = new URL(APP_URL).origin;
-const ICON = path.join(__dirname, "..", "public", "icons", "icon-512.png");
+// Doble chevrón oficial (scripts/build-icons.mjs). En Windows, el .ico lleva cada
+// tamaño dibujado aparte: barra de tareas, Alt+Tab y ventana se ven nítidos.
+const ICON_PNG = path.join(__dirname, "icon.png");
+const ICON = process.platform === "win32" ? path.join(__dirname, "icon.ico") : ICON_PNG;
 const TITLE_H = config.titleBarHeight;
 const STATE_FILE = () => path.join(app.getPath("userData"), "desktop-state.json");
 
@@ -384,7 +387,7 @@ function saveDialogFilters(fileName) {
 
 function notify(title, body, onClick) {
   if (!Notification.isSupported()) return;
-  const n = new Notification({ title, body, icon: ICON });
+  const n = new Notification({ title, body, icon: ICON_PNG });
   if (onClick) n.on("click", onClick);
   n.show();
 }

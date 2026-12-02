@@ -43,6 +43,10 @@ import {
   isPlaceholderLink,
 } from "@/lib/site";
 import { FREE_PLAN, PLAN_COMPARISON, PRO_PLAN } from "@/lib/plans";
+import { shareSite, siteLink } from "@/lib/share/shareSite";
+import { downloadDesktopInstaller, installOptions } from "@/lib/install/getApp";
+import { useDownloadPermissionStore, declineDownload } from "@/lib/downloadWithPermission";
+import manifest from "@/app/manifest";
 import { CATALOG_CATEGORIES, TEMPLATE_CATALOG } from "@/lib/forms/templateCatalog";
 
 let passed = 0;
@@ -708,5 +712,94 @@ section("6. Librería de fichas y portada rediseñada (Sprint 23)");
   check("portada: respeta el movimiento reducido", /useReducedMotion/.test(landingAll) && /prefers-reduced-motion[\s\S]{0,120}landing-draw/.test(read("src/app/globals.css")));
 }
 
-console.log(`\n${passed} correctas · ${failed} fallidas`);
-if (failed > 0) process.exit(1);
+// ----------------------------------------------------------------------------
+// 7. (Bloque 4) «Compartir sitio» en la portada
+// ----------------------------------------------------------------------------
+
+async function shareChecks(): Promise<void> {
+  section("7. «Compartir sitio» (Bloque 4)");
+  const button = read("src/components/landing/ShareSiteButton.tsx");
+  check("la portada lo incluye y no nombra ninguna app", /<ShareSiteButton\b/.test(read("src/components/landing/LandingOverlay.tsx")) && strictTextFindings("Compartir sitio · Enlace copiado ✓", "x").length === 0 && scanLandingStrict("src/components/landing/ShareSiteButton.tsx", button).length === 0);
+  check("textos exactos", button.includes('"Enlace copiado ✓"') && button.includes('"Compartir sitio"'));
+  const run = async (mobile: boolean, shareResult: "ok" | "abort" | "error" | "none", copyOk = true) => {
+    const calls: string[] = [];
+    const outcome = await shareSite({
+      url: "https://ejemplo.test",
+      mobile,
+      ...(shareResult === "none" ? {} : {
+        share: async (data: { url: string }) => {
+          calls.push(`share ${data.url}`);
+          if (shareResult !== "ok") throw Object.assign(new Error("x"), { name: shareResult === "abort" ? "AbortError" : "NotAllowedError" });
+        },
+      }),
+      copy: async (text: string) => {
+        calls.push(`copy ${text}`);
+        if (!copyOk) throw new Error("x");
+      },
+    });
+    return `${outcome}: ${calls.join(", ")}`;
+  };
+  check("móvil: hoja de compartir del sistema", (await run(true, "ok")) === "shared: share https://ejemplo.test");
+  check("móvil: si la persona la cierra, no se copia nada", (await run(true, "abort")) === "cancelled: share https://ejemplo.test");
+  check("móvil sin ella o con fallo: copia", (await run(true, "none")) === "copied: copy https://ejemplo.test" && (await run(true, "error")).startsWith("copied"));
+  check("escritorio: copia aunque el sistema pueda compartir", (await run(false, "ok")) === "copied: copy https://ejemplo.test");
+  check("sin portapapeles: se avisa", (await run(false, "none", false)).startsWith("failed"));
+  check("dirección: la configurada, el dominio real o la pública; nunca localhost", siteLink("https://a.test", "https://b.test/") === "https://b.test" && siteLink("https://a.test", "") === "https://a.test" && /^https:/.test(siteLink("http://localhost:3000", "")) && !siteLink("https://localhost:3000", "").includes("localhost"));
+}
+
+// ----------------------------------------------------------------------------
+// 8. (Bloque 4) Iconos oficiales y «Descargar / Instalar app»
+// ----------------------------------------------------------------------------
+
+/** Tamaños de un .ico, leídos de su cabecera. */
+function icoSizes(file: string): number[] {
+  const b = fs.readFileSync(path.join(ROOT, file));
+  if (b.readUInt16LE(0) !== 0 || b.readUInt16LE(2) !== 1) return [];
+  return Array.from({ length: b.readUInt16LE(4) }, (_, i) => b[6 + 16 * i] || 256);
+}
+const pngSize = (file: string) => {
+  const b = fs.readFileSync(path.join(ROOT, file));
+  return b.toString("latin1", 1, 4) === "PNG" ? `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}` : "";
+};
+
+async function releaseChecks(): Promise<void> {
+  section("8. Iconos oficiales y «Descargar / Instalar app» (Bloque 4)");
+  const svg = read("src/app/icon.svg");
+  const mark = read("src/components/brand/AndrosMark.tsx");
+  const points = [...mark.matchAll(/points="([^"]+)"/g)].map((m) => m[1]);
+  check("el SVG de los iconos es la marca oficial de doble chevrón", points.length === 2 && points.every((p) => svg.includes(`points="${p}"`)));
+  const wanted = [16, 24, 32, 48, 64, 128, 256];
+  check("icon.ico multirresolución en electron/ y public/icons/", ["electron/icon.ico", "public/icons/icon.ico"].every((f) => wanted.every((n) => icoSizes(f).includes(n))), icoSizes("electron/icon.ico"));
+  check("icon.png de 512 × 512 en electron/ y public/icons/", pngSize("electron/icon.png") === "512x512" && pngSize("public/icons/icon.png") === "512x512");
+  const icons = manifest().icons ?? [];
+  const missing = icons.filter((i) => i.type === "image/png" && pngSize(`public${i.src}`) !== i.sizes).map((i) => i.src);
+  check("manifiesto PWA: vectorial, 192, 512 y recortable, con el tamaño que dicen", missing.length === 0 && ["/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"].every((src) => icons.some((i) => i.src === src)) && icons.some((i) => i.purpose === "maskable"), missing);
+  const main = read("electron/main.cjs");
+  check("ventana y avisos de la app de escritorio usan el icono oficial", main.includes('path.join(__dirname, "icon.ico")') && main.includes('path.join(__dirname, "icon.png")') && (main.match(/icon: ICON\b/g) ?? []).length >= 2 && main.includes("icon: ICON_PNG"));
+  const builder = read("electron-builder.yml");
+  check("instalador, desinstalador y ejecutable usan electron/icon.ico", ["  icon: electron/icon.ico", "installerIcon: electron/icon.ico", "uninstallerIcon: electron/icon.ico", "installerHeaderIcon: electron/icon.ico", "  - electron/icon.ico", "  - electron/icon.png"].every((l) => builder.includes(l)) && /artifactName: Andros-Setup\.\$\{ext\}/.test(builder));
+
+  const base = { canPrompt: false, isInstalled: false, platform: "desktop-chromium" as const, windows: true };
+  const of = (over: Partial<Parameters<typeof installOptions>[0]>) => { const o = installOptions({ ...base, ...over }); return `${o.device}/${o.desktop}`; };
+  check("computadora con Windows: instalar desde el navegador o descargar", of({ canPrompt: true }) === "prompt/download" && of({}) === "guide/download");
+  check("teléfono: instalación o guía, sin ofrecer el .exe", of({ platform: "android", canPrompt: true, windows: false }) === "prompt/later" && of({ platform: "ios", windows: false }) === "guide/later");
+  check("otro equipo: se dice que el instalador es para Windows", of({ platform: "mac-safari", windows: false }) === "guide/other" && of({ isInstalled: true }) === "installed/download");
+  const landing = read("src/components/landing/LandingOverlay.tsx");
+  const button = read("src/components/landing/GetAppButton.tsx");
+  check("la portada lo incluye y su texto no nombra terceros", /<GetAppButton\b/.test(landing) && button.includes("Descargar / Instalar app") && scanLandingStrict("src/components/landing/GetAppButton.tsx", button).length === 0);
+  const guide = read("src/components/pwa/GetAppDialog.tsx");
+  check("sin instalador del navegador se abre la guía (iOS incluida)", guide.includes("<InstallAppModal") && read("src/components/pwa/InstallAppModal.tsx").includes("Agregar a pantalla de inicio") && read("src/hooks/useInstallPrompt.ts").includes('"beforeinstallprompt"'));
+
+  (globalThis as unknown as { window: unknown }).window = { location: { href: "https://andros.example/", origin: "https://andros.example" } };
+  useDownloadPermissionStore.getState().setModalMounted(1);
+  const asked = downloadDesktopInstaller();
+  const [pending] = useDownloadPermissionStore.getState().queue;
+  check("Andros-Setup.exe pide permiso antes de descargarse", pending?.filename === "Andros-Setup.exe" && pending.phase === "asking" && /^https:\/\/\S+Andros-Setup\.exe$/.test(String(pending.source)), pending);
+  if (pending) declineDownload(pending.id);
+  check("al cancelar no se descarga nada", (await asked) === false);
+}
+
+void shareChecks().then(releaseChecks).then(() => {
+  console.log(`\n${passed} correctas · ${failed} fallidas`);
+  if (failed > 0) process.exit(1);
+});

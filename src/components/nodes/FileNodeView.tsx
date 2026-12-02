@@ -671,6 +671,7 @@ export const FileNodeView: React.FC<FileNodeViewProps> = ({ node, variant }) => 
           {canOpenPrinter && (
             <button
               type="button"
+              data-view-action
               onClick={() => setIsPrintOpen(true)}
               className="w-full min-h-[44px] px-3 rounded-xl bg-andros-accent-fill text-white text-sm font-semibold flex items-center justify-center gap-2 hover:opacity-90 active:scale-[0.98] spring-micro"
             >
@@ -684,6 +685,7 @@ export const FileNodeView: React.FC<FileNodeViewProps> = ({ node, variant }) => 
             {file.status === "ready" ? (
               <button
                 type="button"
+                data-view-action
                 onClick={() =>
                   void requestFileDownload({
                     filename: file.fileName || `archivo.${file.extension || "bin"}`,

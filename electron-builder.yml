@@ -19,8 +19,8 @@ files:
   - electron/titlebar.html
   - electron/generated/flashforge.cjs
   - electron/generated/klipper.cjs
-  - public/icons/icon-192.png
-  - public/icons/icon-512.png
+  - electron/icon.ico
+  - electron/icon.png
   - "!**/node_modules/**/*"
 
 asar: true
@@ -30,10 +30,14 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  icon: public/icons/icon-512.png
+  # Doble chevrón oficial, de 16 a 256 px (npm run icons)
+  icon: electron/icon.ico
 
 nsis:
   oneClick: true
+  installerIcon: electron/icon.ico
+  uninstallerIcon: electron/icon.ico
+  installerHeaderIcon: electron/icon.ico
   perMachine: false
   createDesktopShortcut: always
   createStartMenuShortcut: true

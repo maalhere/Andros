@@ -25,6 +25,7 @@
     "verify:permissions": "esbuild scripts/verify-permissions.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-permissions.cjs --log-level=warning && node .next/cache/verify-permissions.cjs",
     "verify:while-away": "esbuild scripts/verify-while-away.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-while-away.cjs --log-level=warning && node .next/cache/verify-while-away.cjs",
     "verify:cde":"esbuild scripts/verify-cde.ts --bundle --platform=node --format=cjs --outfile=.next/cache/verify-cde.cjs --log-level=warning && node .next/cache/verify-cde.cjs",
+    "icons": "node scripts/build-icons.mjs",
     "desktop:dev":"node electron/dev.cjs",
     "desktop:build": "node electron/build-printer.cjs && electron-builder --win --publish never"
   },

@@ -22,6 +22,8 @@
 //      Vercel, cabecera `X-Andros-Bridge: 1` y `Origin` = `Host` (anti-CSRF).
 //   9. (Sprint 17B) Anti-SSRF de /api/link-preview: esquemas, puertos, IPs
 //      privadas/locales (v4 y v6), DNS de localhost, sesión y límite de tasa.
+//  10. (Bloque 4) Creality K2 SE de punta a punta: Wi-Fi directo por el puente de
+//      Windows o la ruta local, laminador en 1 clic y descarga solo con permiso.
 // ============================================================================
 
 import fs from "node:fs";
@@ -53,6 +55,8 @@ import {
 import { checkPreviewUrl, isPublicIpAddress, parseIPv6 } from "@/lib/net/publicAddress";
 import { BlockedTargetError, safeFetch } from "@/lib/net/safeFetch";
 import { createRateLimiter } from "@/lib/net/rateLimit";
+import { getAdapter } from "@/lib/printers/adapters";
+import { useDownloadPermissionStore } from "@/lib/downloadWithPermission";
 
 let passed = 0;
 let failed = 0;
@@ -526,6 +530,74 @@ async function main(): Promise<void> {
       /for \(let hop = 0;[\s\S]*checkPreviewUrl\(current\)[\s\S]*assertPublicHost\([\s\S]*hop >= maxRedirects/.test(sf)
   );
   check("safeFetch: la IP se revalida al conectar (lookup propio, anti DNS rebinding)", /lookup: guardedLookup/.test(sf));
+
+  // --------------------------------------------------------------------------
+  console.log("\n10) Creality K2 SE de punta a punta (Bloque 4)");
+  const k2Adapter = getAdapter(k2.ecosystem);
+  const bytes = new TextEncoder().encode("; printer_model = Creality K2 SE\nG28\n");
+  const piece = { bytes, fileName: "pieza.3mf", mimeType: "model/3mf", description: "Pieza" };
+  const openIn = (slicer: "creality-print" | "orcaslicer") =>
+    k2Adapter.handoff(k2, piece, { slicer, originalCloudLink: null, fileIsOriginal: true });
+  const native: string[] = [];
+  let installed = true;
+  const desktop = {
+    isDesktop: true,
+    platform: "win32",
+    klipper: {
+      status: async (ip: string, port: number) => (native.push(`status ${ip}:${port}`), { ok: true }),
+      print: async (ip: string, port: number, name: string, data: Uint8Array) => (native.push(`print ${ip}:${port} ${name} ${data.length}`), { ok: true }),
+    },
+    slicers: {
+      open: async (id: string, name: string) => (native.push(`open ${id} ${name}`), installed ? { ok: true } : { ok: false, notInstalled: true }),
+    },
+  };
+  const w = globalThis as unknown as { window: Record<string, unknown> };
+  w.window.location = { hostname: "andros.example", origin: "https://andros.example", href: "https://andros.example/" };
+  calls.length = 0;
+  const target = { ip: "192.168.1.45", port: 4408 };
+  check("web en la nube: sin Wi-Fi directo", !k2Adapter.canUseNetwork());
+  w.window.androsDesktop = { isDesktop: true, platform: "win32" };
+  check("app de Windows anterior (sin puente Klipper): tampoco, sin error", !k2Adapter.canUseNetwork());
+  w.window.androsDesktop = desktop;
+  check("app de Windows: Wi-Fi directo", k2Adapter.canUseNetwork());
+  await k2Adapter.status!(target);
+  await k2Adapter.send!(target, "pieza.gcode", bytes);
+  check("app de Windows: estado y envío por el puente nativo, sin pasar por el servidor", native.join("|") === `status 192.168.1.45:4408|print 192.168.1.45:4408 pieza.gcode ${bytes.length}` && calls.length === 0, native);
+  native.length = 0;
+  const opened = [await openIn("creality-print"), await openIn("orcaslicer")];
+  const queue = () => useDownloadPermissionStore.getState().queue;
+  check("1 clic: Creality Print y OrcaSlicer, sin descargar nada", native.join("|") === "open creality-print pieza.3mf|open orcaslicer pieza.3mf" && opened.every((o) => o.outcome === "native") && queue().length === 0, native);
+  installed = false;
+  useDownloadPermissionStore.getState().setModalMounted(1);
+  const fallback = openIn("creality-print");
+  await new Promise((r) => setTimeout(r, 0));
+  check("sin el laminador: se PREGUNTA antes de descargar", queue().length === 1 && queue()[0].phase === "asking" && queue()[0].filename === "pieza.3mf");
+  const { declineDownload } = await import("@/lib/downloadWithPermission");
+  declineDownload(queue()[0].id);
+  const declined = await fallback;
+  check("y si se cancela, no se descarga nada", declined.outcome === "none" && declined.notInstalled === true && queue().length === 0, declined);
+  delete w.window.androsDesktop;
+  w.window.location = { hostname: "localhost", origin: "http://localhost:3000", href: "http://localhost:3000/" };
+  responder = () => json({ ok: true });
+  calls.length = 0;
+  await k2Adapter.send!(target, "pieza.gcode", bytes);
+  check(
+    "sin la app, en la red local: POST a la ruta con la cabecera del puente",
+    k2Adapter.canUseNetwork() && calls[0]?.url === "/api/printer/klipper?action=print&ip=192.168.1.45&port=4408&name=pieza.gcode" &&
+      (calls[0].init?.headers as Record<string, string>)[PRINTER_BRIDGE_HEADER] === "1",
+    calls.map((c) => c.url)
+  );
+  const core = path.join(ROOT, "electron", "generated", "klipper.cjs");
+  check("el núcleo Klipper compilado para Electron está al día", fs.existsSync(core) && ["readKlipperStatus", "uploadAndPrintKlipper", "parseKlipperTarget"].every((name) => fs.readFileSync(core, "utf8").includes(name)));
+  const preload = read("electron/preload.cjs");
+  check("preload: canales de la K2 SE y laminadores", ["andros:klipper:status", "andros:klipper:print", "andros:slicers:detect", "andros:slicers:open"].every((c) => preload.includes(c) && main.includes(`ipcMain.handle("${c}"`)));
+  const node3d = read("src/components/shared/EngineeringNode.tsx");
+  check(
+    "ficha sin permiso de edición: imprimir y descargar siguen disponibles, y nada más",
+    node3d.includes("[&_[data-view-action]]:pointer-events-auto") && (fileNode.match(/data-view-action\s+onClick=\{\(\) =>\s+(?:setIsPrintOpen\(true\)|void requestFileDownload)/g) ?? []).length === 2 &&
+      (fileNode.match(/data-view-action/g) ?? []).length === 2
+  );
+  check("todas las descargas del diálogo de impresión piden permiso", !/\.download\s*=|download=\{/.test(read("src/components/nodes/Print3DModal.tsx")));
 
   console.log(`\n${passed} correctas, ${failed} fallidas.`);
   if (failed > 0) process.exit(1);

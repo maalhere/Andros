@@ -681,7 +681,12 @@ export const EngineeringNode = React.memo(function EngineeringNode({
       )}
 
       {/* Cuerpo según el tipo de nodo */}
-      {bodyLocked ? <div className="pointer-events-none">{renderBody()}</div> : renderBody()}
+      {bodyLocked ? (
+        // Lo que no cambia la ficha (imprimir, descargar) sigue disponible para quien la ve.
+        <div className="pointer-events-none [&_[data-view-action]]:pointer-events-auto">{renderBody()}</div>
+      ) : (
+        renderBody()
+      )}
 
       {/* Telemetría Tabular opcional */}
       {node.metrics && node.metrics.length > 0 && (

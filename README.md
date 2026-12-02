@@ -139,6 +139,7 @@ npm run build          # compilación de producción (incluye verificación de t
 ### App de escritorio (Windows)
 
 ```bash
+npm run icons          # Regenera los iconos (web, PWA, ventana e instalador) desde src/app/icon.svg
 npm run desktop:dev    # Electron contra http://localhost:3000
 npm run desktop:build  # Compila el puente de impresoras y genera el instalador en dist-desktop/
 ```
