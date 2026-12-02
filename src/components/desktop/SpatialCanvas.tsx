@@ -24,6 +24,7 @@ import { useCanvasReadOnly } from "@/store/useCollabStore";
 import { useCardMenuStore } from "@/store/useCardMenuStore";
 import { collectUpstreamContext } from "@/lib/canvas/contextGraph";
 import { belongsToText } from "@/lib/canvas/clipboardActions";
+import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
 import {
   Bounds,
   buildPressureOutline,
@@ -515,6 +516,26 @@ export const SpatialCanvas: React.FC = () => {
       ) {
         e.preventDefault();
         removeConnection(selectedConnectionId);
+        return;
+      }
+
+      // Supr borra la ficha seleccionada (con «Deshacer»). Solo con el foco en
+      // el lienzo o en la propia ficha: nunca detrás de un diálogo abierto.
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedNodeId &&
+        !readOnly &&
+        !isTypingTarget(e.target) &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const target = e.target as HTMLElement | null;
+        const onCanvas =
+          target === document.body || Boolean(target?.closest?.(`[data-node-id="${CSS.escape(selectedNodeId)}"]`));
+        if (!onCanvas) return;
+        e.preventDefault();
+        deleteNodeWithUndo(selectedNodeId);
       }
     };
 
@@ -523,6 +544,7 @@ export const SpatialCanvas: React.FC = () => {
   }, [
     connectingFrom,
     selectedConnectionId,
+    selectedNodeId,
     cancelConnecting,
     selectConnection,
     removeConnection,

@@ -2,17 +2,19 @@
 
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { ClipboardPaste, Copy, Scissors } from "lucide-react";
+import { ClipboardPaste, Copy, Scissors, Trash2 } from "lucide-react";
 import { useCardMenuStore, type CardMenuRequest } from "@/store/useCardMenuStore";
 import { useWorkspaceStore } from "@/store/useWorkspaceStore";
 import { useCanvasReadOnly } from "@/store/useCollabStore";
 import { copyCards, cutCards, pasteClipboard } from "@/lib/canvas/clipboardActions";
+import { deleteNodeWithUndo } from "@/lib/canvas/undoable";
 import { Kbd, useModKey } from "./Kbd";
 
 // ============================================================================
-// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Copiar · Cortar · Pegar)
+// ANDROS — MENÚ CONTEXTUAL DE FICHAS Y LIENZO (Copiar · Cortar · Pegar · Eliminar)
 // ↑↓ para moverse, Esc o un clic fuera para cerrar. En solo lectura solo queda
-// «Copiar»; «Pegar» aparece cuando hay algo en el portapapeles.
+// «Copiar»; «Pegar» aparece cuando hay algo en el portapapeles. «Eliminar»
+// deja el aviso con «Deshacer» (mismo atajo: Supr con la ficha seleccionada).
 // ============================================================================
 
 const EDGE = 8;
@@ -32,17 +34,21 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
   const ref = useRef<HTMLDivElement>(null);
 
   const { nodeId, pasteAt } = menu;
+  // `keys`: combinación que se muestra junto a la acción (estilo Linear).
   const items = [
     ...(nodeId && nodeExists
       ? [
-          { id: "copy", label: "Copiar", key: "C", Icon: Copy, run: () => copyCards([nodeId]) },
+          { id: "copy", label: "Copiar", keys: [mod, "C"], Icon: Copy, danger: false, run: () => copyCards([nodeId]) },
           ...(readOnly
             ? []
-            : [{ id: "cut", label: "Cortar", key: "X", Icon: Scissors, run: () => cutCards([nodeId]) }]),
+            : [{ id: "cut", label: "Cortar", keys: [mod, "X"], Icon: Scissors, danger: false, run: () => cutCards([nodeId]) }]),
         ]
       : []),
     ...(!readOnly && hasClipboard
-      ? [{ id: "paste", label: "Pegar", key: "V", Icon: ClipboardPaste, run: () => pasteClipboard(pasteAt) }]
+      ? [{ id: "paste", label: "Pegar", keys: [mod, "V"], Icon: ClipboardPaste, danger: false, run: () => pasteClipboard(pasteAt) }]
+      : []),
+    ...(nodeId && nodeExists && !readOnly
+      ? [{ id: "delete", label: "Eliminar", keys: ["Supr"], Icon: Trash2, danger: true, run: () => deleteNodeWithUndo(nodeId) }]
       : []),
   ];
 
@@ -107,7 +113,7 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
       className="fixed z-[95] min-w-44 p-1 rounded-xl bg-andros-card border border-andros-border shadow-hud-light dark:shadow-hud-dark"
       style={{ left: menu.x, top: menu.y }}
     >
-      {items.map(({ id, label, key, Icon, run }) => (
+      {items.map(({ id, label, keys, Icon, danger, run }) => (
         <button
           key={id}
           type="button"
@@ -116,13 +122,16 @@ const Menu: React.FC<{ menu: CardMenuRequest }> = ({ menu }) => {
             close();
             run();
           }}
-          className="w-full min-h-11 md:min-h-9 px-2.5 flex items-center gap-2.5 rounded-lg text-[13px] text-andros-primary hover:bg-andros-border/60 focus-visible:bg-andros-border/60 active:scale-[0.96] spring-micro"
+          className={`w-full min-h-11 md:min-h-9 px-2.5 flex items-center gap-2.5 rounded-lg text-[13px] hover:bg-andros-border/60 focus-visible:bg-andros-border/60 active:scale-[0.96] spring-micro ${
+            danger ? "text-andros-danger" : "text-andros-primary"
+          }`}
         >
-          <Icon className="w-4 h-4 text-andros-muted" aria-hidden="true" />
+          <Icon className={`w-4 h-4 ${danger ? "text-andros-danger" : "text-andros-muted"}`} aria-hidden="true" />
           <span className="flex-1 text-left">{label}</span>
           <span className="hidden md:flex items-center gap-1">
-            <Kbd>{mod}</Kbd>
-            <Kbd>{key}</Kbd>
+            {keys.map((k) => (
+              <Kbd key={k}>{k}</Kbd>
+            ))}
           </span>
         </button>
       ))}

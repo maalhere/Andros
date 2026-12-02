@@ -147,7 +147,7 @@ const SketchNotePreview: React.FC<{ node: SketchNoteEngineeringNode }> = ({
     return (
       <div className="py-3 space-y-2.5">
         <p className="text-xs leading-relaxed text-andros-muted">
-          Cuaderno vacío: todavía no tiene texto, lista de verificación ni trazos.
+          Cuaderno vacío.
         </p>
         <NoteTextEditor key="note-editor" nodeId={node.id} data={data} />
       </div>
@@ -245,28 +245,21 @@ const SketchNotePreview: React.FC<{ node: SketchNoteEngineeringNode }> = ({
         </svg>
       )}
 
-      <div className="space-y-1.5 text-xs font-mono tabular-telemetry tabular-nums">
-        {data.checklistItems.length > 0 && (
-          <div className="flex justify-between items-center">
-            <span className="text-andros-muted">Verificaciones:</span>
-            <span
-              className={
-                doneCount === data.checklistItems.length
-                  ? "text-andros-success font-semibold"
-                  : "text-andros-primary font-semibold"
-              }
-            >
-              {doneCount} / {data.checklistItems.length}
-            </span>
-          </div>
-        )}
-        <div className="flex justify-between items-center">
-          <span className="text-andros-muted">Trazos:</span>
-          <span className="text-andros-primary font-semibold">
-            {data.strokes.length}
+      {/* Solo el progreso de la lista: sin contadores de trazos u otros datos internos. */}
+      {data.checklistItems.length > 0 && (
+        <div className="flex justify-between items-center text-xs font-mono tabular-telemetry tabular-nums">
+          <span className="text-andros-muted">Verificaciones:</span>
+          <span
+            className={
+              doneCount === data.checklistItems.length
+                ? "text-andros-success font-semibold"
+                : "text-andros-primary font-semibold"
+            }
+          >
+            {doneCount} / {data.checklistItems.length}
           </span>
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -491,6 +484,14 @@ export const EngineeringNode = React.memo(function EngineeringNode({
               : "border-andros-border"
         }`;
 
+  // Revelación progresiva: con ratón, «⋯» y «Eliminar» aparecen al pasar por la
+  // ficha, al enfocarla con el teclado o al seleccionarla. En pantallas táctiles
+  // (sin hover) y en la pila móvil se ven siempre.
+  const quietControl =
+    variant === "canvas" && !isSelected
+      ? "pointer-fine:opacity-0 pointer-fine:group-hover/node:opacity-100 pointer-fine:group-focus-within/node:opacity-100"
+      : "";
+
   return (
     <motion.div
       data-node-id={node.id}
@@ -559,8 +560,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
               const r = e.currentTarget.getBoundingClientRect();
               useCardMenuStore.getState().openMenu({ x: r.left, y: r.bottom + 4, nodeId: node.id });
             }}
-            className="pointer-events-auto hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-primary hover:bg-andros-border/40 active:scale-[0.96] spring-micro"
-            title="Copiar o cortar ficha"
+            className={`pointer-events-auto hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-primary hover:bg-andros-border/40 active:scale-[0.96] spring-micro ${quietControl}`}
+            title="Acciones: copiar, cortar, eliminar"
             aria-label="Acciones de la ficha"
             aria-haspopup="menu"
           >
@@ -573,8 +574,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
                 e.stopPropagation();
                 deleteNodeWithUndo(node.id);
               }}
-              className="hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-danger hover:bg-andros-border/40 active:scale-[0.96] spring-micro"
-              title="Eliminar nodo"
+              className={`hit-slop p-1 max-md:p-2.5 rounded-lg text-andros-muted hover:text-andros-danger hover:bg-andros-border/40 active:scale-[0.96] spring-micro ${quietControl}`}
+              title="Eliminar ficha (Supr)"
               aria-label="Eliminar nodo"
             >
               <X className="w-3.5 h-3.5" />
@@ -641,13 +642,16 @@ export const EngineeringNode = React.memo(function EngineeringNode({
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-mono tabular-nums text-andros-muted flex items-center gap-1.5">
-              <Cable className="w-3 h-3" aria-hidden="true" />
-              {connectionCount} {connectionCount === 1 ? "enlace" : "enlaces"}
-            </span>
-            {connectionCount > 0 && <ReviewImpactButton nodeId={node.id} variant="canvas" />}
-          </div>
+          // Sin enlaces no se muestra nada: «0 enlaces» solo era ruido en reposo.
+          connectionCount > 0 && (
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-mono tabular-nums text-andros-muted flex items-center gap-1.5">
+                <Cable className="w-3 h-3" aria-hidden="true" />
+                {connectionCount} {connectionCount === 1 ? "enlace" : "enlaces"}
+              </span>
+              <ReviewImpactButton nodeId={node.id} variant="canvas" />
+            </div>
+          )
         )}
       </div>
 
