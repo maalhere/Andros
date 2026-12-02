@@ -141,7 +141,7 @@ const sizes: Record<string, { width: number; height: number }> = { [small]: { wi
 const sizeOf = (id: string) => sizes[id];
 check("Una ficha normal no cuenta como grande", !isLargeCard("sketch-note-node", sizes[small]) && 320 * 620 < LARGE_CARD_AREA);
 check("Una ficha de 720 × 500 cuenta como grande", isLargeCard("sketch-note-node", sizes[big]));
-check("Un Presupuesto es grande aunque esté vacío", isLargeCard("budget-sheet-node", { width: 320, height: 100 }));
+check("Presupuesto y Calendario son grandes aunque estén vacíos", ["budget-sheet-node", "calendar-node"].every((t) => isLargeCard(t as NodeArchetype, { width: 320, height: 100 })));
 check("El umbral de las grandes ronda el 90 %", LARGE_CARD_COVERAGE === 0.9);
 const hits = (w: number) => nodesInMarquee({ x: 10, y: 0, width: w, height: 500 }, store().nodes, sizeOf);
 check("Basta tocar la pequeña; un 50 % de la grande no la atrapa", hits(850).join() === small, hits(850));

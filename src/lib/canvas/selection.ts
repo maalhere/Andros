@@ -21,7 +21,7 @@ export const LARGE_CARD_COVERAGE = 0.9;
 /** Superficie (px² del lienzo) desde la que cualquier ficha cuenta como grande. */
 export const LARGE_CARD_AREA = 240_000;
 /** Fichas grandes por naturaleza, midan lo que midan. */
-export const LARGE_CARD_TYPES: ReadonlySet<NodeArchetype> = new Set<NodeArchetype>(["budget-sheet-node"]);
+export const LARGE_CARD_TYPES: ReadonlySet<NodeArchetype> = new Set<NodeArchetype>(["budget-sheet-node", "calendar-node"]);
 
 export function rectFromPoints(a: { x: number; y: number }, b: { x: number; y: number }): Rect {
   return {

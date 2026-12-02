@@ -69,6 +69,7 @@ const SOURCE_LABELS: Record<CalendarEvent["source"], string> = {
   "form-field": "Ficha",
   timeline: "Cronograma",
   note: "Nota",
+  "calendar-card": "Calendario",
 };
 
 const PROVIDER_NAMES: Record<CalendarProvider, string> = {

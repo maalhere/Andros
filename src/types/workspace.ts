@@ -79,7 +79,8 @@ export type NodeArchetype =
   | "ai-chat-node"
   | "form-sheet-node"
   | "formula-sheet-node"
-  | "budget-sheet-node";
+  | "budget-sheet-node"
+  | "calendar-node";
 
 /**
  * Alias de compatibilidad: los archivos de la Fase 0 importaban `NodeCategory`.
@@ -646,6 +647,27 @@ export interface BudgetSheetPayload extends CardAppearance {
 }
 
 // ----------------------------------------------------------------------------
+// 6h. NODO TIPO 10 — Calendario (`calendar-node`)
+//     Solo guarda sus eventos propios. Los de las demás fichas se derivan en
+//     vivo (src/lib/calendar/extractEvents.ts) y nunca se copian aquí.
+// ----------------------------------------------------------------------------
+
+export interface CalendarOwnEvent {
+  id: string;
+  title: string;
+  /** Día local `YYYY-MM-DD`. */
+  date: string;
+  /** `HH:MM` (24 h), o `null` = todo el día. */
+  startTime: string | null;
+  endTime: string | null;
+  notes?: string;
+}
+
+export interface CalendarCardPayload extends CardAppearance {
+  events: CalendarOwnEvent[];
+}
+
+// ----------------------------------------------------------------------------
 // 7. Nodo de ingeniería (unión estricta de todos los tipos)
 // ----------------------------------------------------------------------------
 
@@ -675,6 +697,7 @@ export interface FileEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface SketchNoteEngineeringNode extends EngineeringNodeBase {
@@ -688,6 +711,7 @@ export interface SketchNoteEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface CalcLatexEngineeringNode extends EngineeringNodeBase {
@@ -701,6 +725,7 @@ export interface CalcLatexEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface ResourceLinkEngineeringNode extends EngineeringNodeBase {
@@ -714,6 +739,7 @@ export interface ResourceLinkEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface CodeLabEngineeringNode extends EngineeringNodeBase {
@@ -727,6 +753,7 @@ export interface CodeLabEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface AiChatEngineeringNode extends EngineeringNodeBase {
@@ -740,6 +767,7 @@ export interface AiChatEngineeringNode extends EngineeringNodeBase {
   formSheetData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface FormSheetEngineeringNode extends EngineeringNodeBase {
@@ -753,6 +781,7 @@ export interface FormSheetEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formulaSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface FormulaSheetEngineeringNode extends EngineeringNodeBase {
@@ -766,6 +795,7 @@ export interface FormulaSheetEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   budgetSheetData?: undefined;
+  calendarData?: undefined;
 }
 
 export interface BudgetSheetEngineeringNode extends EngineeringNodeBase {
@@ -779,6 +809,21 @@ export interface BudgetSheetEngineeringNode extends EngineeringNodeBase {
   aiChatData?: undefined;
   formSheetData?: undefined;
   formulaSheetData?: undefined;
+  calendarData?: undefined;
+}
+
+export interface CalendarEngineeringNode extends EngineeringNodeBase {
+  type: "calendar-node";
+  calendarData: CalendarCardPayload;
+  fileData?: undefined;
+  sketchNoteData?: undefined;
+  calcLatexData?: undefined;
+  resourceLinkData?: undefined;
+  codeLabData?: undefined;
+  aiChatData?: undefined;
+  formSheetData?: undefined;
+  formulaSheetData?: undefined;
+  budgetSheetData?: undefined;
 }
 
 /**
@@ -794,7 +839,8 @@ export type EngineeringNodeData =
   | AiChatEngineeringNode
   | FormSheetEngineeringNode
   | FormulaSheetEngineeringNode
-  | BudgetSheetEngineeringNode;
+  | BudgetSheetEngineeringNode
+  | CalendarEngineeringNode;
 
 /** Cambios parciales aceptados por `updateNodePayload`. */
 export type NodePayloadPatch =
@@ -806,7 +852,8 @@ export type NodePayloadPatch =
   | Partial<AiChatPayload>
   | Partial<FormSheetPayload>
   | Partial<FormulaSheetPayload>
-  | Partial<BudgetSheetPayload>;
+  | Partial<BudgetSheetPayload>
+  | Partial<CalendarCardPayload>;
 
 /** Campos de cabecera editables con `updateNodeMeta`. */
 export type NodeMetaPatch = Partial<
@@ -834,4 +881,5 @@ export interface SpawnNodeInput {
   formSheetData?: Partial<FormSheetPayload>;
   formulaSheetData?: Partial<FormulaSheetPayload>;
   budgetSheetData?: Partial<BudgetSheetPayload>;
+  calendarData?: Partial<CalendarCardPayload>;
 }

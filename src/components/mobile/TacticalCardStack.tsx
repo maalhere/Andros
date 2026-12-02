@@ -26,6 +26,7 @@ const FILTER_TABS: { id: "all" | NodeArchetype; label: string }[] = [
   { id: "form-sheet-node", label: "Fichas" },
   { id: "formula-sheet-node", label: "Fórmulas" },
   { id: "budget-sheet-node", label: "Presupuestos" },
+  { id: "calendar-node", label: "Calendarios" },
 ];
 
 /** Pestañas de herramientas técnicas (cálculo LaTeX, CodeLab, fórmulas): del Modo Experto. */

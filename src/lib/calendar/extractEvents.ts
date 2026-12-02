@@ -12,13 +12,21 @@
 //        · horas `18:30`, `9:00 am`, `6 pm`, `18h30` y rangos `18:30–20:00`
 //      Una línea con solo hora usa la última fecha vista en la tarjeta (p. ej.
 //      un título «# Sábado 28 de noviembre» y debajo «- 09:00 — Montaje»).
+//   3. Calendarios (`calendar-node`): sus eventos propios.
 // Las fechas relativas («2 semanas antes») no son un día concreto: se ignoran.
 // Todas las funciones son puras: las prueba scripts/verify-collab-calendar.ts.
 // ============================================================================
 
-import type { EngineeringNodeData, FormField } from "@/types/workspace";
+import type { EngineeringNodeData, FormField, NodeArchetype } from "@/types/workspace";
 
-export type CalendarEventSource = "form-field" | "timeline" | "note";
+export type CalendarEventSource = "form-field" | "timeline" | "note" | "calendar-card";
+
+/** Tipos de ficha que pueden aportar fechas. */
+export const CALENDAR_EVENT_TYPES: ReadonlySet<NodeArchetype> = new Set<NodeArchetype>([
+  "form-sheet-node",
+  "sketch-note-node",
+  "calendar-node",
+]);
 
 export interface CalendarEvent {
   /** Estable entre renders: `<nodo>:<campo o línea>`. */
@@ -280,10 +288,28 @@ function fromFormSheet(node: EngineeringNodeData, now: Date): CalendarEvent[] {
   return events;
 }
 
+function fromCalendarCard(node: EngineeringNodeData): CalendarEvent[] {
+  if (node.type !== "calendar-node") return [];
+  const cardTitle = node.title?.trim() || "Calendario";
+  return node.calendarData.events.map((event) => ({
+    id: `${node.id}:${event.id}`,
+    nodeId: node.id,
+    title: event.title.slice(0, MAX_TITLE),
+    description: event.notes ?? "",
+    date: event.date,
+    startTime: event.startTime,
+    endTime: event.endTime,
+    allDay: !event.startTime,
+    source: "calendar-card",
+    sourceTitle: cardTitle,
+  }));
+}
+
 /** Hitos de una sola tarjeta. */
 export function extractNodeEvents(node: EngineeringNodeData, now: Date = new Date()): CalendarEvent[] {
   if (node.type === "form-sheet-node") return fromFormSheet(node, now);
   if (node.type === "sketch-note-node") return fromNote(node, now);
+  if (node.type === "calendar-node") return fromCalendarCard(node);
   return [];
 }
 
@@ -292,11 +318,15 @@ export function nodeHasCalendarEvents(node: EngineeringNodeData): boolean {
   if (node.type === "form-sheet-node") {
     return node.formSheetData.fields.some((f) => f.type === "date" && fieldText(f) !== "" && findDate(fieldText(f)) !== null);
   }
-  return node.type === "sketch-note-node" && extractNodeEvents(node).length > 0;
+  return CALENDAR_EVENT_TYPES.has(node.type) && extractNodeEvents(node).length > 0;
 }
 
 /** Todos los hitos del espacio, sin duplicados y en orden cronológico. */
-export function extractCalendarEvents(nodes: EngineeringNodeData[], now: Date = new Date()): CalendarEvent[] {
+export function extractCalendarEvents(
+  nodes: EngineeringNodeData[],
+  now: Date = new Date(),
+  limit: number = MAX_EVENTS
+): CalendarEvent[] {
   const seen = new Set<string>();
   const events: CalendarEvent[] = [];
   for (const node of nodes) {
@@ -309,7 +339,7 @@ export function extractCalendarEvents(nodes: EngineeringNodeData[], now: Date = 
   }
   return events
     .sort((a, b) => `${a.date} ${a.startTime ?? "00:00"}`.localeCompare(`${b.date} ${b.startTime ?? "00:00"}`))
-    .slice(0, MAX_EVENTS);
+    .slice(0, limit);
 }
 
 /** «sáb, 28 nov 2026» en español (sin zona horaria: el día es local). */

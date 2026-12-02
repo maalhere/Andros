@@ -99,6 +99,7 @@ const NODE_ICONS: Record<NodeArchetype, React.ReactNode> = {
   "form-sheet-node": <ClipboardList className="w-4 h-4" />,
   "formula-sheet-node": <SquareFunction className="w-4 h-4" />,
   "budget-sheet-node": <Wallet className="w-4 h-4" />,
+  "calendar-node": <CalendarDays className="w-4 h-4" />,
 };
 
 /** Minúsculas y sin tildes: «calculo» encuentra «Cálculo». */
@@ -199,6 +200,14 @@ const PaletteDialog: React.FC<{ reduced: boolean; onClose: () => void }> = ({ re
         keywords: "crear presupuesto gastos costos tabla hoja totales partidas",
         icon: <Wallet className="w-4 h-4" />,
         run: () => quickAdd("budget"),
+      },
+      {
+        id: "new-calendar",
+        group: "Acciones",
+        label: "Nuevo calendario",
+        keywords: "crear calendario agenda mes eventos fechas ficha",
+        icon: <CalendarDays className="w-4 h-4" />,
+        run: () => quickAdd("calendar"),
       },
       ...(selectedCount > 0
         ? ([

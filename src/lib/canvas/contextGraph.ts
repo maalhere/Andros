@@ -18,6 +18,7 @@ import type {
 } from "@/types/workspace";
 import { formatScale, isIdentityScale } from "@/lib/3d/modelScale";
 import { serializeBudget } from "@/lib/budget/budgetSheet";
+import { serializeCalendar } from "@/lib/calendar/calendarCard";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 
@@ -199,6 +200,9 @@ export function serializeNodeForContext(node: EngineeringNodeData, graph?: Formu
       break;
     case "budget-sheet-node":
       lines.push(serializeBudget(node.title, node.budgetSheetData));
+      break;
+    case "calendar-node":
+      lines.push(serializeCalendar(node));
       break;
   }
   return clip(lines.join("\n"), MAX_NODE_CHARS);

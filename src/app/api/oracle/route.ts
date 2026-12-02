@@ -59,6 +59,7 @@ TIPOS DE NODO
 - "form-sheet-node": ficha estructurada (historial clínico, receta, medición, registro…). Sus campos llegan en textExcerpt como «Etiqueta / clave = valor unidad»; "[revisar]" marca datos pendientes de confirmar. Las fotos adjuntas no se envían.
 - "formula-sheet-node": ficha de fórmula LaTeX reactiva. En textExcerpt llegan su LaTeX, la expresión, cada variable con su valor inyectado y su origen («← Ficha · clave», «Manual» o «Sin dato») y el «Resultado calculado» (ya calculado por Andros con los datos actuales: úsalo tal cual, no lo recalcules ni lo inventes). Si dice «Sin resultado», explica qué dato falta.
 - "budget-sheet-node": presupuesto. En textExcerpt llegan sus columnas, partidas y «Totales automáticos» ya calculados por Andros: úsalos tal cual.
+- "calendar-node": calendario. En textExcerpt llegan solo sus eventos propios; las demás fechas que muestra salen de las otras fichas del contexto.
 Cada nodo trae connectedNodeIds; la lista "connections" trae los cables con su etiqueta.
 
 FORMATO DE RESPUESTA (obligatorio)

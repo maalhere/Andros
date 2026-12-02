@@ -11,11 +11,11 @@ import { primarySelectedId } from "@/lib/canvas/selection";
 // ============================================================================
 // ANDROS — MENÚ "+ AGREGAR" (dock de escritorio y cajón del teléfono)
 // Las opciones visibles para cualquier persona: Archivo 3D, Nota, Enlace
-// Web/YouTube, Cálculo, Presupuesto, Ficha (librería de formatos), Fórmula
-// LaTeX, Nodo IA e Importar chat. Ambos viewports usan estas mismas funciones.
+// Web/YouTube, Cálculo, Presupuesto, Calendario, Ficha (librería de formatos),
+// Fórmula LaTeX, Nodo IA e Importar chat. Ambos viewports usan estas mismas funciones.
 // ============================================================================
 
-export type QuickAddKind = "file3d" | "note" | "link" | "calc" | "budget" | "forms" | "resolution" | "formula" | "ai" | "ai-import";
+export type QuickAddKind = "file3d" | "note" | "link" | "calc" | "budget" | "calendar" | "forms" | "resolution" | "formula" | "ai" | "ai-import";
 
 export const QUICK_ADD_OPTIONS: { kind: QuickAddKind; label: string; description: string }[] = [
   { kind: "file3d", label: "Archivo 3D", description: "Sube una pieza .stl, .obj o .3mf" },
@@ -23,6 +23,7 @@ export const QUICK_ADD_OPTIONS: { kind: QuickAddKind; label: string; description
   { kind: "link", label: "Enlace web", description: "Video, paper o página con vista previa" },
   { kind: "calc", label: "Cálculo", description: "Hoja con fórmulas y ecuaciones" },
   { kind: "budget", label: "Presupuesto", description: "Partidas, totales automáticos, filtros y fórmulas" },
+  { kind: "calendar", label: "Calendario", description: "Mes y agenda con las fechas de todas tus fichas" },
   { kind: "forms", label: "Librería de fichas", description: "Fichas con campos y fotos, replicables o llenadas con IA" },
   { kind: "resolution", label: "Ficha de resolución", description: "Algo pendiente por resolver: Rojo hasta pasarla a Verde" },
   { kind: "formula", label: "Fórmula LaTeX", description: "Se calcula sola con los datos de tus fichas conectadas" },
@@ -115,6 +116,9 @@ export function quickAdd(kind: QuickAddKind, file?: File): string {
       break;
     case "budget":
       id = ws.aiCreateNode({ type: "budget-sheet-node", position: visibleSpawnPoint("budget-sheet-node") });
+      break;
+    case "calendar":
+      id = ws.aiCreateNode({ type: "calendar-node", position: visibleSpawnPoint("calendar-node") });
       break;
     default:
       id = "";

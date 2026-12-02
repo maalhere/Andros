@@ -10,6 +10,7 @@ export const DEFAULT_CARD_WIDTH = 320;
 
 const CARD_WIDTHS: Partial<Record<NodeArchetype, number>> = {
   "budget-sheet-node": 920,
+  "calendar-node": 640,
 };
 
 export function cardWidthOf(type: NodeArchetype): number {

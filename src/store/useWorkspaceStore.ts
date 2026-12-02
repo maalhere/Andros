@@ -8,6 +8,7 @@ import {
   AiChatPayload,
   BudgetSheetPayload,
   CalcLatexPayload,
+  CalendarCardPayload,
   CardColorId,
   ChecklistItem,
   CodeLabPayload,
@@ -55,6 +56,7 @@ import { withCardColor } from "@/lib/canvas/cardColors";
 import { cardWidthOf } from "@/lib/canvas/cardSize";
 import { isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { BUDGET_CODE_TAG, createBudgetPayload } from "@/lib/budget/budgetSheet";
+import { CALENDAR_CODE_TAG, createCalendarPayload } from "@/lib/calendar/calendarCard";
 import { addToSelection, primarySelectedId, pruneSelection, toggleInSelection } from "@/lib/canvas/selection";
 
 export { createEmptyFormSheetPayload, createEmptyFormulaSheetPayload };
@@ -338,6 +340,7 @@ export const NODE_ARCHETYPE_LABELS: Record<NodeArchetype, string> = {
   "form-sheet-node": "Ficha",
   "formula-sheet-node": "Fórmula",
   "budget-sheet-node": "Presupuesto",
+  "calendar-node": "Calendario",
 };
 
 const DEFAULT_TITLES: Record<NodeArchetype, string> = {
@@ -350,6 +353,7 @@ const DEFAULT_TITLES: Record<NodeArchetype, string> = {
   "form-sheet-node": "Nueva ficha",
   "formula-sheet-node": "Nueva fórmula",
   "budget-sheet-node": "Presupuesto",
+  "calendar-node": "Calendario",
 };
 
 const DEFAULT_TAGS: Record<NodeArchetype, string> = {
@@ -362,6 +366,7 @@ const DEFAULT_TAGS: Record<NodeArchetype, string> = {
   "form-sheet-node": FORM_SHEET_CODE_TAG,
   "formula-sheet-node": FORMULA_SHEET_CODE_TAG,
   "budget-sheet-node": BUDGET_CODE_TAG,
+  "calendar-node": CALENDAR_CODE_TAG,
 };
 
 /** Título que recibe un nodo de archivo recién creado (aún sin archivo). */
@@ -600,6 +605,13 @@ function buildNodeFromInput(
       },
     };
   }
+  if (archetype === "calendar-node") {
+    return {
+      ...base,
+      type: "calendar-node",
+      calendarData: { ...createCalendarPayload(), ...partial?.calendarData },
+    };
+  }
   if (archetype === "budget-sheet-node") {
     return {
       ...base,
@@ -816,6 +828,7 @@ function noteFullText(node: EngineeringNodeData): string {
   if (node.type === "budget-sheet-node") {
     return Object.values(node.budgetSheetData.gridCells).map((c) => c.raw).join("\n");
   }
+  if (node.type === "calendar-node") return node.calendarData.events.map((e) => e.title).join("\n");
   return node.summary ?? "";
 }
 
@@ -829,6 +842,7 @@ function defaultHumanZone(node: EngineeringNodeData): HumanLayoutZone {
   if (node.type === "form-sheet-node") return 2;
   if (node.type === "formula-sheet-node") return 3;
   if (node.type === "budget-sheet-node") return 3;
+  if (node.type === "calendar-node") return 2;
   const header = `${node.title} ${node.codeTag}`;
   if (REFERENCE_PATTERN.test(header)) return 3;
   const text = noteFullText(node);
@@ -906,6 +920,9 @@ export function estimateNodeHeight(node: EngineeringNodeData): number {
   } else if (node.type === "budget-sheet-node") {
     // Barra de filtros + tabla (con scroll) + fila de totales + «Fila».
     height += 52 + Math.min(36 + node.budgetSheetData.rows * 33 + 36, BUDGET_TABLE_MAX_HEIGHT) + 44;
+  } else if (node.type === "calendar-node") {
+    // Barra + cabecera + 6 semanas + el día abierto.
+    height += 52 + 28 + 6 * 69 + 120;
   } else {
     // code-lab-node
     const data = node.codeLabData;
@@ -1526,6 +1543,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
               formulaSheetData: {
                 ...node.formulaSheetData,
                 ...(patch as Partial<FormulaSheetPayload>),
+              },
+            };
+          case "calendar-node":
+            return {
+              ...node,
+              updatedAt: "Ahora mismo",
+              calendarData: {
+                ...node.calendarData,
+                ...(patch as Partial<CalendarCardPayload>),
               },
             };
           case "budget-sheet-node":

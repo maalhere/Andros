@@ -23,6 +23,7 @@ import {
   StickyNote,
   Undo2,
   Minus,
+  CalendarDays,
   Wallet,
 } from "lucide-react";
 import { quickAdd, quickAddOptionsFor, type QuickAddKind } from "@/lib/canvas/quickAdd";
@@ -321,6 +322,7 @@ const QUICK_ADD_ICONS: Record<QuickAddKind, React.ReactNode> = {
   link: <Link2 className="w-4 h-4" />,
   calc: <Calculator className="w-4 h-4" />,
   budget: <Wallet className="w-4 h-4" />,
+  calendar: <CalendarDays className="w-4 h-4" />,
   forms: <ClipboardList className="w-4 h-4" />,
   resolution: <ClipboardCheck className="w-4 h-4" />,
   formula: <SquareFunction className="w-4 h-4" />,

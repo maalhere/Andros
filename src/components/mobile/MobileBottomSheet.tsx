@@ -21,6 +21,7 @@ import {
   StickyNote,
   Terminal,
   X,
+  CalendarDays,
   Wallet,
 } from "lucide-react";
 import { quickAdd, quickAddOptionsFor, type QuickAddKind } from "@/lib/canvas/quickAdd";
@@ -57,6 +58,8 @@ const renderArchetypeIcon = (type: NodeArchetype, className: string) => {
       return <SquareFunction className={className} />;
     case "budget-sheet-node":
       return <Wallet className={className} />;
+    case "calendar-node":
+      return <CalendarDays className={className} />;
   }
 };
 
@@ -329,6 +332,7 @@ const QUICK_ADD_ICONS: Record<QuickAddKind, React.ReactNode> = {
   link: <Link2 className="w-5 h-5" />,
   calc: <Calculator className="w-5 h-5" />,
   budget: <Wallet className="w-5 h-5" />,
+  calendar: <CalendarDays className="w-5 h-5" />,
   forms: <ClipboardList className="w-5 h-5" />,
   resolution: <ClipboardCheck className="w-5 h-5" />,
   formula: <SquareFunction className="w-5 h-5" />,

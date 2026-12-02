@@ -66,6 +66,7 @@ import type { CanvasStroke } from "@/types/workspace";
 import { sanitizeFormSheet } from "@/lib/forms/formSchema";
 import { sanitizeFormulaSheet } from "@/lib/math/formulaSchema";
 import { sanitizeBudgetSheet } from "@/lib/budget/budgetSheet";
+import { sanitizeCalendarCard } from "@/lib/calendar/calendarCard";
 import { guardSpaceCreation } from "@/lib/billing/entitlements";
 
 const SAVE_DEBOUNCE_MS = 1200;
@@ -194,7 +195,9 @@ export function nodeToRow(
                   ? node.formulaSheetData
                   : node.type === "budget-sheet-node"
                     ? node.budgetSheetData
-                    : node.codeLabData;
+                    : node.type === "calendar-node"
+                      ? node.calendarData
+                      : node.codeLabData;
 
   return {
     workspace_id: workspaceId,
@@ -293,6 +296,12 @@ export function rowToNode(row: NodeRow): EngineeringNodeData | null {
         ...base,
         type: "budget-sheet-node",
         budgetSheetData: sanitizeBudgetSheet(payload),
+      };
+    case "calendar-node":
+      return {
+        ...base,
+        type: "calendar-node",
+        calendarData: sanitizeCalendarCard(payload),
       };
     case "code-lab-node":
       return {

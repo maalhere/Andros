@@ -16,6 +16,7 @@ import {
   ArrowRight,
   Bot,
   Cable,
+  CalendarDays,
   CheckSquare,
   ClipboardList,
   FileBox,
@@ -84,6 +85,21 @@ const BudgetSheetNodeView = dynamic(
         role="status"
         aria-label="Cargando presupuesto"
         className="my-3 h-64 rounded-xl border border-andros-border bg-andros-canvas animate-pulse motion-reduce:animate-none"
+      />
+    ),
+  }
+);
+
+// Calendario: se descarga al aparecer el primero del lienzo.
+const CalendarNodeView = dynamic(
+  () => import("@/components/nodes/CalendarNode").then((m) => m.CalendarNodeView),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        role="status"
+        aria-label="Cargando calendario"
+        className="my-3 h-96 rounded-xl border border-andros-border bg-andros-canvas animate-pulse motion-reduce:animate-none"
       />
     ),
   }
@@ -456,6 +472,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
         return <SquareFunction className="w-4 h-4 text-andros-accent-ink shrink-0" />;
       case "budget-sheet-node":
         return <Wallet className="w-4 h-4 text-andros-accent-ink shrink-0" />;
+      case "calendar-node":
+        return <CalendarDays className="w-4 h-4 text-andros-accent-ink shrink-0" />;
     }
   };
 
@@ -479,6 +497,8 @@ export const EngineeringNode = React.memo(function EngineeringNode({
         return <FormulaSheetNodeView node={node} variant={variant} />;
       case "budget-sheet-node":
         return <BudgetSheetNodeView node={node} variant={variant} />;
+      case "calendar-node":
+        return <CalendarNodeView node={node} variant={variant} />;
     }
   };
 

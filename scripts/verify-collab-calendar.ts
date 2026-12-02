@@ -28,6 +28,24 @@ import {
   findTimes,
   nodeHasCalendarEvents,
 } from "@/lib/calendar/extractEvents";
+import {
+  CALENDAR_CARD_LIMIT,
+  CALENDAR_CODE_TAG,
+  agenda,
+  createCalendarPayload,
+  eventFromDraft,
+  eventsByDay,
+  isoDayOf,
+  monthLabel,
+  monthWeeks,
+  ownEventOf,
+  sanitizeCalendarCard,
+  serializeCalendar,
+  shiftMonth,
+  validateEventDraft,
+} from "@/lib/calendar/calendarCard";
+import { quickAddOptionsFor } from "@/lib/canvas/quickAdd";
+import { buildPlanDocument } from "@/lib/plan/planDocument";
 import { addDays, buildIcs, escapeIcsText, foldIcsLine, googleCalendarLink, icsFilename } from "@/lib/calendar/ics";
 import {
   classifyGoogleError,
@@ -483,6 +501,56 @@ check("Nombres con saltos de línea quedan en una sola línea del texto", !email
 check("El builder no recibe ni imprime correos (solo el servidor conoce la dirección)", !("email" in email) && !email.html.includes("mailto:"));
 const changed = buildShareEmail({ ownerName: "Luis", recipientName: "", workspaceName: "Feria", role: "viewer", link: "https://andros.example/?espacio=x", reason: "role_changed" });
 check("Cambio de permiso: asunto y texto propios", changed.subject.includes("cambió tu permiso") && changed.subject.includes("Solo lectura"));
+
+// ----------------------------------------------------------------------------
+section("Ficha «Calendario»");
+// ----------------------------------------------------------------------------
+{
+  const own = (id: string, title: string, date: string, startTime: string | null = null, endTime: string | null = null) => ({ id, title, date, startTime, endTime });
+  const calendarNode: EngineeringNodeData = {
+    id: "cal", type: "calendar-node", title: "Calendario", codeTag: CALENDAR_CODE_TAG, position: { x: 0, y: 0 }, updatedAt: "",
+    calendarData: { events: [own("b", "Cierre", "2026-12-02"), { ...own("a", "Visita técnica", "2026-11-30", "10:00", "11:30"), notes: "Llevar planos" }] },
+  };
+  const merged = extractCalendarEvents([...nodes, calendarNode], NOW);
+  check("Reúne los hitos de las demás fichas y los propios", merged.length === all.length + 2 && merged.filter((e) => e.source === "calendar-card").length === 2, merged.length);
+  check("Los propios salen ordenados con los demás", merged.every((e, i) => i === 0 || `${merged[i - 1].date} ${merged[i - 1].startTime ?? "00:00"}` <= `${e.date} ${e.startTime ?? "00:00"}`));
+  check("No guarda copia de los derivados: al cambiar la ficha, cambian", extractCalendarEvents([calendarNode], NOW).length === 2);
+  check("El panel de calendarios externos también los ve", nodeHasCalendarEvents(calendarNode) && !nodeHasCalendarEvents({ ...calendarNode, calendarData: createCalendarPayload() }));
+  check("Distingue propios de derivados", ownEventOf(merged.find((e) => e.nodeId === "cal")!, "cal", calendarNode.calendarData)?.id === "a" && ownEventOf(all[0], "cal", calendarNode.calendarData) === null);
+  check("El tope del panel no limita a la ficha", extractCalendarEvents([{ ...calendarNode, calendarData: { events: Array.from({ length: 250 }, (_, i) => own(`e${i}`, `E${i}`, "2026-12-01")) } }], NOW, CALENDAR_CARD_LIMIT).length === 250);
+
+  const weeks = monthWeeks("2026-11");
+  check("Mes: semanas de lunes a domingo que cubren noviembre de 2026", weeks.length === 6 && weeks[0][0] === "2026-10-26" && weeks[0][6] === "2026-11-01" && weeks.at(-1)![6] === "2026-12-06" && weeks.every((w) => w.length === 7));
+  check("Mes: febrero de 28 días que empieza en lunes cabe en 4 semanas", monthWeeks("2027-02").length === 4 && monthWeeks("2027-02")[0][0] === "2027-02-01");
+  check("Mes: bisiesto y cambio de año", monthWeeks("2028-02").flat().includes("2028-02-29") && shiftMonth("2026-12", 1) === "2027-01" && shiftMonth("2026-01", -1) === "2025-12");
+  check("Mes: nombre en español", monthLabel("2026-11") === "Noviembre de 2026");
+  check("Hoy en hora local", isoDayOf(NOW) === "2026-11-24");
+  const dates = (past: boolean) => agenda(merged, "2026-11-30", past).map((g) => g.date);
+  check("Agenda: próximos en orden y anteriores al revés", JSON.stringify(dates(false)) === JSON.stringify([...dates(false)].sort()) && JSON.stringify(dates(true)) === JSON.stringify([...dates(true)].sort().reverse()) && dates(false)[0] === "2026-11-30" && dates(true).length > 0 && dates(true).every((d) => d < "2026-11-30"), [dates(true), dates(false)]);
+  check("Agenda: hoy cuenta como próximo, no como anterior", !agenda(merged, "2026-11-30", true).some((g) => g.date === "2026-11-30"));
+  check("Por día: agrupa sin perder ninguno", [...eventsByDay(merged).values()].flat().length === merged.length);
+
+  const draft = { title: " Cena  de equipo ", date: "2026-12-05", startTime: "20:00", endTime: "23:00", notes: "" };
+  check("Formulario válido → evento limpio", Object.keys(validateEventDraft(draft)).length === 0 && eventFromDraft(draft, "x").title === "Cena de equipo" && !("notes" in eventFromDraft(draft, "x")));
+  check("Formulario: errores por campo", Boolean(validateEventDraft({ ...draft, title: " " }).title) && Boolean(validateEventDraft({ ...draft, date: "2026-02-30" }).date) && Boolean(validateEventDraft({ ...draft, startTime: "" }).startTime) && Boolean(validateEventDraft({ ...draft, endTime: "20:00" }).endTime));
+  check("Formulario: sin hora es de todo el día y cruzar medianoche vale", eventFromDraft({ ...draft, startTime: "", endTime: "" }, "x").startTime === null && Object.keys(validateEventDraft({ ...draft, startTime: "22:00", endTime: "01:00" })).length === 0);
+
+  const round = sanitizeCalendarCard(JSON.parse(JSON.stringify({ ...calendarNode.calendarData, cardColor: "teal" })));
+  check("Sanitizador: ida y vuelta sin pérdidas (con color)", JSON.stringify(round) === JSON.stringify({ events: calendarNode.calendarData.events, cardColor: "teal" }), round);
+  const dirtyCalendar = sanitizeCalendarCard({ events: [null, { id: "1", title: "x", date: "ayer" }, { id: "2", title: "", date: "2026-01-01" }, { id: "3", title: "ok", date: "2026-01-01", startTime: "99:99", endTime: "10:00" }, { id: "3", title: "repetido", date: "2026-01-01" }, { title: "sin id", date: "2026-01-01" }], cardColor: "x" });
+  check("Sanitizador: descarta lo inválido y lo repetido", JSON.stringify(dirtyCalendar) === JSON.stringify({ events: [own("3", "ok", "2026-01-01")] }), dirtyCalendar);
+  check("Sanitizador: acepta vacío", sanitizeCalendarCard(null).events.length === 0 && sanitizeCalendarCard({ events: "x" }).events.length === 0);
+
+  const calendarIcs = buildIcs(merged, { calendarName: "Andros · Calendario", now: NOW }).replace(/\r\n /g, "");
+  check(".ics: incluye propios y derivados, con notas y horas", (calendarIcs.match(/BEGIN:VEVENT/g) ?? []).length === merged.length && calendarIcs.includes("SUMMARY:Visita técnica") && calendarIcs.includes("DTSTART:20261130T100000") && calendarIcs.includes("DTEND:20261130T113000") && calendarIcs.includes("DESCRIPTION:Llevar planos") && calendarIcs.includes("DTSTART;VALUE=DATE:20261202"));
+  const uids = [...calendarIcs.matchAll(/UID:(.+)/g)].map((m) => m[1]);
+  check(".ics: UID únicos y estables", new Set(uids).size === uids.length && uids.some((u) => u.startsWith("cal:a@")));
+  check("La IA lee solo los eventos propios", serializeCalendar(calendarNode).split("\n").length === 3 && serializeCalendar(calendarNode).includes("Visita técnica (Llevar planos)"));
+  const section = buildPlanDocument("Feria", [calendarNode], NOW).sections[0];
+  check("Plan del día: categoría Cronograma y en orden", section.category === "timeline" && section.blocks.length === 2 && section.blocks[0].text.includes("Visita técnica"));
+  check("Calendario disponible en Modo Simple y Experto", [true, false].every((expert) => quickAddOptionsFor(expert).some((o) => o.kind === "calendar")));
+  check("La vista (mes, día, modo) es local", !/persist|localStorage|supabase/.test(fs.readFileSync("src/store/useCalendarViewStore.ts", "utf8")));
+}
 
 // ----------------------------------------------------------------------------
 

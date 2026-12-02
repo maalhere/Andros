@@ -12,6 +12,7 @@
 
 import type { EngineeringNodeData, NodeConnection, SpreadsheetCell } from "@/types/workspace";
 import { budgetTable } from "@/lib/budget/budgetSheet";
+import { eventLine, sortedOwnEvents } from "@/lib/calendar/calendarCard";
 import { SHEET_COLUMN_LETTERS, computeSheet, rawOfCells } from "@/lib/canvas/sheet";
 import { allPhotos, formatFieldValue } from "@/lib/forms/formSchema";
 import {
@@ -130,6 +131,7 @@ function categoryOf(node: EngineeringNodeData): PlanCategory {
     const text = normalize(source ?? "");
     for (const [category, pattern] of CATEGORY_PATTERNS) if (pattern.test(text)) return category;
   }
+  if (node.type === "calendar-node") return "timeline";
   return node.type === "calc-latex-node" || node.type === "budget-sheet-node" ? "budget" : "other";
 }
 
@@ -235,6 +237,12 @@ function sectionFromNode(node: EngineeringNodeData, graph: FormulaGraph): PlanSe
       const note = data.justificationText?.trim() || null;
       if (!table && !note) return null;
       return { ...base, table, note };
+    }
+    case "calendar-node": {
+      // Solo sus eventos propios: las fechas derivadas ya salen en su ficha.
+      const events = sortedOwnEvents(node.calendarData);
+      if (events.length === 0) return null;
+      return { ...base, blocks: events.map((event) => ({ type: "bullet" as const, text: eventLine(event) })) };
     }
     case "budget-sheet-node": {
       const table = budgetTable(node.budgetSheetData);

@@ -25,6 +25,7 @@ import { isNodeArchetype } from "@/lib/canvas/nodePayload";
 import { sanitizeFormSheet } from "@/lib/forms/formSchema";
 import { sanitizeFormulaSheet } from "@/lib/math/formulaSchema";
 import { sanitizeBudgetSheet } from "@/lib/budget/budgetSheet";
+import { sanitizeCalendarCard } from "@/lib/calendar/calendarCard";
 
 export const PUBLIC_SHARE_SETUP_HINT =
   "Para usar enlaces públicos, ejecuta de nuevo supabase/schema.sql en el SQL Editor de Supabase (sección 9: Vista Invitado).";
@@ -204,6 +205,8 @@ function nodeFromPublic(raw: unknown): EngineeringNodeData | null {
       return { ...base, type, formulaSheetData: sanitizeFormulaSheet(payload) };
     case "budget-sheet-node":
       return { ...base, type, budgetSheetData: sanitizeBudgetSheet(payload) };
+    case "calendar-node":
+      return { ...base, type, calendarData: sanitizeCalendarCard(payload) };
     default:
       return null;
   }

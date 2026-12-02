@@ -15,6 +15,7 @@ export const NODE_PAYLOAD_KEYS = {
   "form-sheet-node": "formSheetData",
   "formula-sheet-node": "formulaSheetData",
   "budget-sheet-node": "budgetSheetData",
+  "calendar-node": "calendarData",
 } as const satisfies Record<NodeArchetype, string>;
 
 /** Todos los tipos de ficha que existen. */

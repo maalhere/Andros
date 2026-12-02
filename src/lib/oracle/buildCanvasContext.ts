@@ -11,6 +11,7 @@ import type { EngineeringNodeData, NodeConnection } from "@/types/workspace";
 import type { OracleCanvasContext, OracleCanvasNodeSummary } from "@/types/oracle";
 import { serializeAiChat } from "@/lib/canvas/contextGraph";
 import { serializeBudget } from "@/lib/budget/budgetSheet";
+import { serializeCalendar } from "@/lib/calendar/calendarCard";
 import { serializeFormSheet } from "@/lib/forms/formSchema";
 import { serializeFormulaSheet, type FormulaGraph } from "@/lib/math/formulaBinding";
 
@@ -98,6 +99,8 @@ function excerptOf(node: EngineeringNodeData, graph: FormulaGraph): string | und
   if (node.type === "formula-sheet-node") return clip(serializeFormulaSheet(node, graph), 2000);
 
   if (node.type === "budget-sheet-node") return clip(serializeBudget(node.title, node.budgetSheetData), 2500);
+
+  if (node.type === "calendar-node") return clip(serializeCalendar(node), 2500);
 
   return undefined;
 }
