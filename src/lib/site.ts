@@ -13,6 +13,20 @@ export const SITE_URL = (
 
 export const SITE_NAME = "Andros";
 
+/**
+ * (feat/guest-demo) «Vista Invitado» de un espacio de EJEMPLO, para que
+ * cualquiera vea Andros funcionando sin crear cuenta (p. ej. el jurado tras
+ * escanear el QR). El token sale de `NEXT_PUBLIC_DEMO_SHARE_TOKEN` (el enlace
+ * público del espacio demo; no es secreto: ya es una URL pública de solo
+ * lectura). Sin variable o con un token mal formado → `null` y la portada no
+ * muestra el enlace. Mismo formato que `SHARE_TOKEN_PATTERN` en
+ * `src/lib/share/publicShare.ts`.
+ */
+const DEMO_SHARE_TOKEN = process.env.NEXT_PUBLIC_DEMO_SHARE_TOKEN?.trim() ?? "";
+export const DEMO_SHARE_PATH: string | null = /^[A-Za-z0-9_-]{24,64}$/.test(DEMO_SHARE_TOKEN)
+  ? `/ver/${DEMO_SHARE_TOKEN}`
+  : null;
+
 export const SITE_TAGLINE = "Organiza eventos y equipos en tiempo real, con IA";
 
 export const SITE_DESCRIPTION =

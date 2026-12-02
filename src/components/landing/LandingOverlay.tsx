@@ -12,6 +12,7 @@ import {
   CalendarDays,
   Check,
   ClipboardList,
+  Eye,
   FileOutput,
   Layers,
   Loader2,
@@ -26,6 +27,7 @@ import { useLandingStore } from "@/store/useLandingStore";
 import { useMarketStore } from "@/store/useMarketStore";
 import { COMING_SOON_LABEL, DISPLAY_PLANS, displayPlanById, type DisplayPlanId } from "@/config/pricingDisplay";
 import { isInAppBrowser } from "@/lib/auth/inAppBrowser";
+import { DEMO_SHARE_PATH } from "@/lib/site";
 import { CATALOG_CATEGORIES, TEMPLATE_CATALOG, findCatalogTemplate } from "@/lib/forms/templateCatalog";
 import { LandingFooter } from "./LandingFooter";
 import { PlanningTable } from "./PlanningTable";
@@ -563,6 +565,19 @@ export const LandingOverlay: React.FC<LandingOverlayProps> = ({ isMobile }) => {
                     Ver planes
                   </button>
                 </div>
+
+                {/* (feat/guest-demo) Vista Invitado de un espacio de ejemplo, sin cuenta. Solo si está configurado. */}
+                {DEMO_SHARE_PATH && (
+                  <p className="text-xs leading-relaxed text-andros-muted">
+                    <Link
+                      href={DEMO_SHARE_PATH}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 text-andros-accent-ink underline decoration-andros-border-active underline-offset-4 hover:decoration-andros-accent-ink transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      Ver un espacio de ejemplo en vivo, sin cuenta
+                    </Link>
+                  </p>
+                )}
 
                 {!user && !cloudDisabled && (
                   <p className="text-xs leading-relaxed text-andros-muted">

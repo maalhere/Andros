@@ -94,6 +94,7 @@ Crea `.env.local` en la raíz para desarrollo y configura las mismas variables e
 | `YOUTUBE_API_KEY` | Servidor | No | Metadatos de videos en la Biblioteca. |
 | `NEXT_PUBLIC_TURN_URL` / `_USERNAME` / `_CREDENTIAL` | Navegador | No | Servidor TURN para voz y pantalla en redes móviles. |
 | `NEXT_PUBLIC_SITE_URL` | Navegador + servidor | En producción | Origen público (enlaces de correo y retorno del pago). |
+| `NEXT_PUBLIC_DEMO_SHARE_TOKEN` | Navegador | Opcional | Token del enlace «Vista Invitado» del espacio de ejemplo. Con él, la portada muestra «Ver un espacio de ejemplo en vivo» (`/ver/<token>`). |
 | `NEXT_PUBLIC_CLARITY_ID`, `NEXT_PUBLIC_POSTHOG_KEY`, `NEXT_PUBLIC_POSTHOG_HOST`, `NEXT_PUBLIC_ANALYTICS_SCRIPT_URL` | Navegador | No | Analítica opcional (solo con consentimiento). |
 | `NEXT_PUBLIC_DESKTOP_DOWNLOAD_URL` | Navegador | No | Enlace de descarga del instalador de Windows. |
 | `ANDROS_LOCAL_PRINTER_BRIDGE` | Servidor (local) | No | `1` habilita las rutas HTTP de impresora en `npm run dev`. |
